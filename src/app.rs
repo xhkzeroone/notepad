@@ -1013,12 +1013,24 @@ impl App {
     }
 
     fn title_bar(&mut self, ui: &mut Ui) {
-        let titles: Vec<(String, Option<String>, bool)> =
-            self.docs.iter().map(|d| (d.title(), d.path.as_ref().map(|p| p.display().to_string()), d.modified)).collect();
+        let titles: Vec<(String, Option<String>, bool, String)> = self
+            .docs
+            .iter()
+            .map(|d| {
+                // icon of the file type (untitled: plain text)
+                let ext = d.path.as_ref().and_then(|p| p.extension()).map_or("txt".into(), |e| e.to_string_lossy().to_lowercase());
+                (d.title(), d.path.as_ref().map(|p| p.display().to_string()), d.modified, ext)
+            })
+            .collect();
         let strip = w11ui::chrome::title_bar(ui, "titlebar", |ui| {
             let tabs: Vec<w11ui::tabs::Tab<'_>> = titles
                 .iter()
-                .map(|(t, tip, m)| w11ui::tabs::Tab { title: t, tooltip: tip.as_deref(), icon: TabIcon::None, modified: *m })
+                .map(|(t, tip, m, ext)| w11ui::tabs::Tab {
+                    title: t,
+                    tooltip: tip.as_deref(),
+                    icon: TabIcon::File(icons::FileKind::Text, ext.clone()),
+                    modified: *m,
+                })
                 .collect();
             w11ui::tabs::tab_strip_ex(ui, &tabs, self.active, 80.0, self.tabdrag.drop_x())
         });

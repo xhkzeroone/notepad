@@ -11,12 +11,17 @@ cd "$root"
 cargo build --release -p notepad
 bin="${XDG_BIN_HOME:-$HOME/.local/bin}"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
-mkdir -p "$bin" "$data/applications" "$data/icons/hicolor/scalable/apps"
+mkdir -p "$bin" "$data/applications" "$data/icons/hicolor/scalable/apps" "$data/icons/hicolor/scalable/mimetypes" "$data/mime/packages"
 install -m 755 target/release/notepad "$bin/w11notepad"
 # absolute Exec path: works even when ~/.local/bin is not in the PATH of Dolphin/Plasma
 sed "s|^Exec=w11notepad|Exec=$bin/w11notepad|" "$here/assets/w11notepad.desktop" > "$data/applications/w11notepad.desktop"
 chmod 644 "$data/applications/w11notepad.desktop"
 install -m 644 "$here/assets/w11notepad.svg" "$data/icons/hicolor/scalable/apps/w11notepad.svg"
+# icon of plain text files (Dolphin, fexplorer…): a mime package that names our own icon
+install -m 644 "$here/assets/w11notepad-text.svg" "$data/icons/hicolor/scalable/mimetypes/w11notepad-text.svg"
+install -m 644 "$here/assets/w11notepad-mime.xml" "$data/mime/packages/w11notepad.xml"
+command -v update-mime-database >/dev/null && update-mime-database "$data/mime" || true
+command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -t "$data/icons/hicolor" 2>/dev/null || true
 command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" || true
 if [ "${1:-}" != "--no-default" ]; then
     # not CSV/TSV: those usually belong to a spreadsheet app
