@@ -19,7 +19,8 @@ chmod 644 "$data/applications/w11notepad.desktop"
 install -m 644 "$here/assets/w11notepad.svg" "$data/icons/hicolor/scalable/apps/w11notepad.svg"
 command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" || true
 if [ "${1:-}" != "--no-default" ]; then
-    for m in text/plain text/x-log text/x-readme text/csv text/tab-separated-values; do
+    # not CSV/TSV: those usually belong to a spreadsheet app
+    for m in text/plain text/x-log text/x-readme; do
         xdg-mime default w11notepad.desktop "$m"
     done
     echo "Default for text/plain: $(xdg-mime query default text/plain)"
