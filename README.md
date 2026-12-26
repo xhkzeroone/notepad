@@ -1,0 +1,34 @@
+# Notepad (w11notepad)
+
+Windows 11 style Notepad for Linux (KDE Plasma first), built on `w11ui` + egui.
+
+```sh
+cargo run --release -p notepad -- file.txt other.log   # open files
+notepad/install.sh                                     # install for this user + default app for text files
+```
+
+## Session: never asks "Save changes?"
+Works like Notepad++'s *session snapshot and periodic backup*:
+
+- Every window has its own folder `~/.local/share/w11notepad/session/<window id>/`, locked
+  with `flock` while it runs, holding `session.json` and one backup per unsaved tab, named
+  `name.ext@yyyy-mm-dd_hhmmss` (Untitled tabs: `Untitled@…`). Files are written to a temp file
+  and renamed.
+- Backups are written on a background thread every 7 s when something changed
+  (`backup_interval` in `~/.config/w11notepad/settings.json`), when a tab is closed and when the
+  window closes. Closing a tab or the window never asks anything; Ctrl+S writes the real file.
+- Starting Notepad takes over every session folder no running window holds (closed or crashed
+  windows), so all their tabs come back: text, file, cursor, scroll position, the unsaved dot.
+  "New window" starts empty and leaves other sessions alone.
+- If a file was changed by another program after its unsaved copy was kept, the restored tab
+  shows a bar: *Reload from disk* / *Keep my version*.
+- File › Reopen closed tab (Ctrl+Shift+T) brings closed tabs back (last 25, also after restart).
+
+## Input methods
+Uses `w11ui::textinput` (text-input-v3 with surrounding text, `delete_surrounding_text` and
+v2 `preedit_hint`), so fcitx5/ibus in surrounding-text mode can fix already typed text, and
+preedit is drawn the way the input method asks (no hint = plain text, no underline).
+
+## Large files
+Files over 64 KB are edited through a window of 800 lines (the rest is spliced in), with
+Notepad's own undo history, so files of several MB stay smooth.

@@ -1,0 +1,81 @@
+app:
+  name: Notepad
+  title: "%{name} - Notepad"
+doc:
+  untitled: Không tên
+menu:
+  file: _Tệp
+  edit: _Sửa
+  view: _Xem
+  language: Ngôn ngữ
+act:
+  new_tab: Tab mới
+  new_window: Cửa sổ mới
+  open: Mở
+  reopen_closed: Mở lại tab vừa đóng
+  save: Lưu
+  save_as: Lưu thành
+  save_all: Lưu tất cả
+  close_tab: Đóng tab
+  close_window: Đóng cửa sổ
+  undo: Hoàn tác
+  redo: Làm lại
+  cut: Cắt
+  copy: Sao chép
+  paste: Dán
+  delete: Xoá
+  find: Tìm
+  find_next: Tìm tiếp
+  find_prev: Tìm ngược lại
+  replace: Thay thế
+  goto: Đi tới dòng
+  select_all: Chọn tất cả
+  time_date: Giờ/Ngày
+  font: Phông chữ
+  zoom: Thu phóng
+  zoom_in: Phóng to
+  zoom_out: Thu nhỏ
+  zoom_reset: Về cỡ mặc định
+  status_bar: Thanh trạng thái
+  word_wrap: Tự xuống dòng
+  line_numbers: Số dòng
+  line_endings: Kiểu xuống dòng
+  encoding: Bảng mã
+status:
+  ln_col: "Dòng %{l}, Cột %{c}"
+  chars: "%{n} ký tự"
+  selected: "%{s} / %{n} ký tự"
+find:
+  find: Tìm
+  replace_with: Thay bằng
+  replace_one: Thay
+  replace_all: Thay tất cả
+  match_case: Phân biệt hoa thường
+  wrap: Tìm vòng lại từ đầu
+  options: Tuỳ chọn
+  close: Đóng
+  toggle_replace: Hiện/ẩn thay thế
+  not_found: "Không tìm thấy"
+  replaced: "Đã thay %{n} chỗ"
+goto:
+  title: Đi tới dòng
+  line: "Số dòng"
+  go: Đi tới
+  beyond: Số dòng vượt quá tổng số dòng
+font:
+  title: Phông chữ
+  family: Họ phông
+  size: Cỡ chữ
+  filter: Tìm phông
+  default: "(Phông đơn cách của hệ thống)"
+  preview: "The quick brown fox jumps over the lazy dog. Tiếng Việt có dấu."
+dlg:
+  ok: OK
+  cancel: Huỷ
+err:
+  open: "Không mở được %{p}: %{e}"
+  save: "Không lưu được %{p}: %{e}"
+conflict:
+  text: "%{name} đã bị chương trình khác sửa sau khi bản chưa lưu này được giữ lại."
+  reload: Tải lại từ đĩa
+  keep: Giữ bản của tôi

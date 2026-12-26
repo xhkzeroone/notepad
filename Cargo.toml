@@ -1,0 +1,19 @@
+[package]
+name = "notepad"
+version = "0.1.0"
+edition = "2024"
+description = "Windows 11 style Notepad for Linux (egui), with a session that is never lost"
+
+[[bin]]
+name = "notepad"
+path = "src/main.rs"
+
+[dependencies]
+w11ui = { path = "../w11ui" }
+eframe.workspace = true
+egui.workspace = true
+rust-i18n.workspace = true
+chrono = "0.4.46"
+libc = "0.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1"

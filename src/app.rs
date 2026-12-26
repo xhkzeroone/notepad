@@ -1,0 +1,1509 @@
+//! The Notepad window.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use egui::text::{CCursor, CCursorRange, LayoutJob};
+use egui::{vec2, Align, Color32, Event, FontFamily, FontId, Id, Key, KeyboardShortcut, Modifiers, Rect, RichText, TextEdit, Ui};
+use w11ui::dnd::{Dnd, DndEvent};
+use w11ui::icons::{self, Icon};
+use w11ui::tabs::{TabEvent, TabIcon};
+use w11ui::textinput::TextInput;
+use w11ui::{ctxmenu, GlobalMenu};
+
+use crate::dialogs;
+use crate::doc::{byte_of, char_of, Doc, Encoding, Eol};
+use crate::find;
+use crate::menu::{self, Action, Entry, MenuState};
+use crate::session::{self, Session, MAX_CLOSED};
+use crate::settings::{self, Settings};
+
+
+#[derive(Default)]
+struct FindBox {
+    open: bool,
+    replace: bool,
+    query: String,
+    with: String,
+    case: bool,
+    wrap: bool,
+    focus_query: bool,
+    not_found: bool,
+    message: Option<String>,
+}
+
+struct GoTo {
+    text: String,
+    error: bool,
+    focus: bool,
+}
+
+struct FontDlg {
+    families: Vec<String>,
+    filter: String,
+    family: String,
+    size: f32,
+}
+
+pub struct App {
+    settings: Settings,
+    docs: Vec<Doc>,
+    active: usize,
+    closed: Vec<Doc>,
+    session: Option<Session>,
+    last_autosave: Instant,
+    structure_dirty: bool,
+    menu: Option<GlobalMenu<Action>>,
+    dnd: Option<Dnd>,
+    ti: Option<TextInput>,
+    first_frame: bool,
+    /// Events for the next frame (menu Undo/Cut… become the keys the editor understands).
+    inject: Vec<Event>,
+    pending: Vec<Action>,
+    find: FindBox,
+    goto: Option<GoTo>,
+    font_dlg: Option<FontDlg>,
+    /// Font families added to egui; usable from the frame after they were added.
+    fonts_loaded: HashSet<String>,
+    fonts_ready: HashSet<String>,
+    file_dlg: Option<dialogs::Pending>,
+    /// Window of lines shown when the active tab is a large file.
+    win: Option<crate::editor::Win>,
+    select_all_pending: bool,
+    save_all_running: bool,
+    error: Option<String>,
+    set_cursor: Option<(usize, usize)>,
+    scroll_to_cursor: bool,
+    focus_editor: bool,
+    editor_focused: bool,
+    editor_rect: Rect,
+    zoom_acc: f32,
+    last_title: String,
+    closing: bool,
+}
+
+fn cmd() -> Modifiers {
+    Modifiers::COMMAND
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings, files: Vec<PathBuf>, new_window: bool) -> Self {
+        let ctx = &cc.egui_ctx;
+        w11ui::style::install(ctx, &w11ui::style::Options::default());
+        // Ctrl+= / Ctrl+- / Ctrl+0 zoom the text, not the whole window
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let menu = match GlobalMenu::start(ctx) {
+            Ok(m) => Some(m),
+            Err(e) => {
+                eprintln!("DBusMenu: {e}");
+                None
+            }
+        };
+        let (session, restored) = match Session::start(!new_window) {
+            Ok((s, r)) => (Some(s), r),
+            Err(e) => {
+                eprintln!("session: {e}");
+                (None, session::Restored { tabs: vec![], closed: vec![], active: 0 })
+            }
+        };
+        let mut app = App {
+            settings,
+            docs: restored.tabs,
+            active: restored.active,
+            closed: restored.closed,
+            session,
+            last_autosave: Instant::now(),
+            structure_dirty: true,
+            menu,
+            dnd: None,
+            ti: None,
+            first_frame: true,
+            inject: vec![],
+            pending: vec![],
+            find: FindBox { wrap: true, ..Default::default() },
+            goto: None,
+            font_dlg: None,
+            fonts_loaded: HashSet::new(),
+            fonts_ready: HashSet::new(),
+            file_dlg: None,
+            win: None,
+            select_all_pending: false,
+            save_all_running: false,
+            error: None,
+            set_cursor: None,
+            scroll_to_cursor: true,
+            focus_editor: true,
+            editor_focused: false,
+            editor_rect: Rect::NOTHING,
+            zoom_acc: 1.0,
+            last_title: String::new(),
+            closing: false,
+        };
+        for f in &files {
+            app.open_path(f);
+        }
+        if app.docs.is_empty() {
+            app.docs.push(Doc::empty(1));
+            app.active = 0;
+        }
+        app.active = app.active.min(app.docs.len() - 1);
+        let c = app.docs[app.active].cursor;
+        app.set_cursor = Some(c);
+        // Write the adopted tabs into our own folder before the old folders are deleted
+        app.save_session();
+        if let Some(s) = &mut app.session {
+            s.flush();
+        }
+        app
+    }
+
+    fn doc(&mut self) -> &mut Doc {
+        &mut self.docs[self.active]
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Session
+
+    fn needs_session_write(&self) -> bool {
+        self.structure_dirty || self.docs.iter().chain(&self.closed).any(|d| d.session_gen != d.generation)
+    }
+
+    fn save_session(&mut self) {
+        let Some(s) = &mut self.session else { return };
+        let snap = session::snapshot(&mut self.docs, &mut self.closed, self.active);
+        s.save(snap);
+        self.structure_dirty = false;
+        self.last_autosave = Instant::now();
+    }
+
+    /// Window is closing: everything to disk, synchronously. Never asks anything.
+    fn shutdown(&mut self) {
+        if self.closing {
+            return;
+        }
+        self.closing = true;
+        let nothing = self.docs.iter().all(|d| d.is_pristine()) && self.closed.is_empty();
+        if nothing {
+            if let Some(s) = &mut self.session {
+                s.remove();
+            }
+        } else {
+            self.save_session();
+            if let Some(s) = &mut self.session {
+                s.flush();
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Tabs and files
+
+    fn activate(&mut self, i: usize) {
+        if i < self.docs.len() {
+            self.active = i;
+            let c = self.docs[i].cursor;
+            self.set_cursor = Some(c);
+            self.scroll_to_cursor = true;
+            self.focus_editor = true;
+            self.structure_dirty = true;
+        }
+    }
+
+    fn new_tab(&mut self) {
+        self.docs.push(Doc::empty(1));
+        let n = self.docs.len() - 1;
+        self.activate(n);
+    }
+
+    fn open_path(&mut self, path: &Path) {
+        if let Some(i) = self.docs.iter().position(|d| d.path.as_deref() == Some(path)) {
+            self.activate(i);
+            return;
+        }
+        match Doc::open(path) {
+            Ok(d) => {
+                if self.docs.get(self.active).is_some_and(|d| d.is_pristine()) && !self.docs.is_empty() {
+                    self.docs[self.active] = d;
+                    let a = self.active;
+                    self.activate(a);
+                } else {
+                    self.docs.push(d);
+                    let n = self.docs.len() - 1;
+                    self.activate(n);
+                }
+            }
+            Err(e) => self.error = Some(tr!("err.open", p = path.display(), e = e)),
+        }
+    }
+
+    fn close_tab(&mut self, ctx: &egui::Context, i: usize) {
+        if i >= self.docs.len() {
+            return;
+        }
+        let d = self.docs.remove(i);
+        if !d.is_pristine() {
+            self.closed.push(d);
+            let n = self.closed.len();
+            if n > MAX_CLOSED {
+                self.closed.drain(..n - MAX_CLOSED);
+            }
+        }
+        if self.docs.is_empty() {
+            // last tab: the window goes, like Windows Notepad
+            self.docs.push(Doc::empty(1));
+            self.active = 0;
+            self.structure_dirty = true;
+            self.save_session();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let a = if self.active > i || (self.active == i && self.active >= self.docs.len()) { self.active.saturating_sub(1) } else { self.active };
+        self.activate(a.min(self.docs.len() - 1));
+        // the closed tab's text must be on disk right away
+        self.save_session();
+    }
+
+    fn reopen_closed(&mut self) {
+        let Some(d) = self.closed.pop() else { return };
+        if let Some(p) = &d.path {
+            if let Some(i) = self.docs.iter().position(|x| x.path.as_ref() == Some(p)) {
+                if !d.modified {
+                    self.activate(i);
+                    self.structure_dirty = true;
+                    return;
+                }
+            }
+        }
+        let c = d.cursor;
+        if self.docs.len() == 1 && self.docs[0].is_pristine() {
+            self.docs[0] = d;
+            self.activate(0);
+        } else {
+            let at = (self.active + 1).min(self.docs.len());
+            self.docs.insert(at, d);
+            self.activate(at);
+        }
+        self.set_cursor = Some(c);
+        self.structure_dirty = true;
+    }
+
+    fn save(&mut self, ctx: &egui::Context, i: usize) -> bool {
+        let Some(p) = self.docs[i].path.clone() else {
+            self.save_as(ctx, i);
+            return false;
+        };
+        match self.docs[i].save_to(&p) {
+            Ok(()) => {
+                self.structure_dirty = true;
+                true
+            }
+            Err(e) => {
+                self.error = Some(tr!("err.save", p = p.display(), e = e));
+                false
+            }
+        }
+    }
+
+    fn save_as(&mut self, ctx: &egui::Context, i: usize) {
+        if self.file_dlg.is_some() {
+            return;
+        }
+        let d = &self.docs[i];
+        let start = match &d.path {
+            Some(p) => p.clone(),
+            None => home().join("Documents").join(format!("{}.txt", d.title())),
+        };
+        let start = if start.parent().is_some_and(|p| p.is_dir()) { start } else { home().join(format!("{}.txt", d.title())) };
+        self.file_dlg = Some(dialogs::spawn(ctx, dialogs::Kind::SaveAs(d.id.clone()), &start, &tr!("act.save_as")));
+    }
+
+    fn open_dialog(&mut self, ctx: &egui::Context) {
+        if self.file_dlg.is_some() {
+            return;
+        }
+        let start = self.docs[self.active]
+            .path
+            .as_ref()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(home);
+        self.file_dlg = Some(dialogs::spawn(ctx, dialogs::Kind::Open, &start, &tr!("act.open")));
+    }
+
+    fn poll_file_dialog(&mut self, ctx: &egui::Context) {
+        let Some(p) = &self.file_dlg else { return };
+        let Some(paths) = p.poll() else { return };
+        let p = self.file_dlg.take().unwrap();
+        match p.kind {
+            dialogs::Kind::Open => {
+                for f in paths {
+                    self.open_path(&f);
+                }
+            }
+            dialogs::Kind::SaveAs(id) => {
+                if let (Some(f), Some(i)) = (paths.first(), self.docs.iter().position(|d| d.id == id)) {
+                    if let Err(e) = self.docs[i].save_to(f) {
+                        self.error = Some(tr!("err.save", p = f.display(), e = e));
+                    }
+                    self.structure_dirty = true;
+                    // Save all: continue with the next untitled tab that has text
+                    if self.save_all_running {
+                        self.save_all(ctx);
+                    }
+                }
+            }
+        }
+        self.focus_editor = true;
+    }
+
+    fn save_all(&mut self, ctx: &egui::Context) {
+        self.save_all_running = false;
+        for i in 0..self.docs.len() {
+            if self.docs[i].modified && self.docs[i].path.is_some() {
+                self.save(ctx, i);
+            }
+        }
+        if let Some(i) = self.docs.iter().position(|d| d.path.is_none() && !d.text.is_empty()) {
+            self.save_all_running = true;
+            self.save_as(ctx, i);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Editing helpers
+
+fn key_event(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+}
+
+fn ctrl() -> Modifiers {
+    Modifiers::COMMAND | Modifiers::CTRL
+}
+
+impl App {
+    /// Selection of the active tab as a byte range.
+    fn selection_bytes(&self) -> std::ops::Range<usize> {
+        let d = &self.docs[self.active];
+        let (a, b) = (d.cursor.0.min(d.cursor.1), d.cursor.0.max(d.cursor.1));
+        let lo = byte_of(&d.text, a);
+        lo..lo + d.text[lo..].char_indices().nth(b - a).map_or(d.text.len() - lo, |(i, _)| i)
+    }
+
+    /// Select a byte range in the active tab and bring it into view.
+    fn select_bytes(&mut self, r: std::ops::Range<usize>) {
+        let d = &mut self.docs[self.active];
+        let a = char_of(&d.text, r.start);
+        let b = a + d.text[r.start..r.end].chars().count();
+        d.cursor = (b, a);
+        self.set_cursor = Some((b, a));
+        self.scroll_to_cursor = true;
+    }
+
+    /// Replace a byte range of the active tab's text, cursor after the new text.
+    fn replace_bytes(&mut self, r: std::ops::Range<usize>, with: &str) {
+        let d = &mut self.docs[self.active];
+        d.text.replace_range(r.clone(), with);
+        d.edited();
+        let c = char_of(&d.text, r.start + with.len());
+        d.cursor = (c, c);
+        self.set_cursor = Some((c, c));
+        self.scroll_to_cursor = true;
+    }
+
+    fn find_step(&mut self, forward: bool) {
+        if self.find.query.is_empty() {
+            self.open_find(false);
+            return;
+        }
+        let sel = self.selection_bytes();
+        let d = &self.docs[self.active];
+        match find::find(&d.text, &self.find.query, sel, forward, self.find.case, self.find.wrap) {
+            Some(r) => {
+                self.find.not_found = false;
+                self.select_bytes(r);
+            }
+            None => self.find.not_found = true,
+        }
+        self.find.message = None;
+    }
+
+    fn replace_one(&mut self) {
+        let sel = self.selection_bytes();
+        let hit = find::is_match(&self.docs[self.active].text, sel.clone(), &self.find.query, self.find.case);
+        if hit {
+            let with = self.find.with.clone();
+            self.replace_bytes(sel, &with);
+        }
+        self.find_step(true);
+    }
+
+    fn replace_all(&mut self) {
+        let (q, w, case) = (self.find.query.clone(), self.find.with.clone(), self.find.case);
+        let d = &mut self.docs[self.active];
+        let (text, n) = find::replace_all(&d.text, &q, &w, case);
+        if n > 0 {
+            d.text = text;
+            d.edited();
+            let len = d.text.chars().count();
+            d.cursor = (d.cursor.0.min(len), d.cursor.1.min(len));
+            self.set_cursor = Some(d.cursor);
+        }
+        self.find.not_found = n == 0;
+        self.find.message = Some(tr!("find.replaced", n = n));
+    }
+
+    fn open_find(&mut self, replace: bool) {
+        self.find.open = true;
+        self.find.replace = replace || (self.find.open && self.find.replace && !replace && false);
+        if replace {
+            self.find.replace = true;
+        }
+        self.find.focus_query = true;
+        // a short single-line selection becomes the search text, like Windows
+        let sel = self.selection_bytes();
+        let t = &self.docs[self.active].text[sel];
+        if !t.is_empty() && t.len() < 200 && !t.contains('\n') {
+            self.find.query = t.to_string();
+        }
+    }
+
+    fn insert_time_date(&mut self) {
+        let now = chrono::Local::now();
+        let s = if w11ui::i18n::current() == "vi" { now.format("%H:%M %d/%m/%Y").to_string() } else { now.format("%-I:%M %p %-m/%-d/%Y").to_string() };
+        let sel = self.selection_bytes();
+        self.replace_bytes(sel, &s);
+        self.focus_editor = true;
+    }
+
+    fn set_zoom(&mut self, z: u32) {
+        self.settings.zoom = z.clamp(10, 500);
+        self.settings.save();
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Fonts
+
+    fn editor_font(&self) -> FontId {
+        let f = &self.settings.font_family;
+        let family = if !f.is_empty() && self.fonts_ready.contains(f) { FontFamily::Name(f.as_str().into()) } else { FontFamily::Monospace };
+        FontId::new(self.settings.font_px(), family)
+    }
+
+    /// Add a fontconfig family to egui (usable from the next frame), with the monospace
+    /// fonts as fallbacks for missing glyphs.
+    fn load_font(&mut self, ctx: &egui::Context, family: &str) {
+        if family.is_empty() || !self.fonts_loaded.insert(family.to_string()) {
+            return;
+        }
+        let Some((file, index)) = settings::font_file(family) else { return };
+        let Ok(bytes) = std::fs::read(&file) else { return };
+        let mut defs = ctx.fonts(|f| f.definitions().clone());
+        let mut data = egui::FontData::from_owned(bytes);
+        data.index = index;
+        let key = format!("user:{family}");
+        defs.font_data.insert(key.clone(), Arc::new(data));
+        let mut list = vec![key];
+        list.extend(defs.families.get(&FontFamily::Monospace).cloned().unwrap_or_default());
+        defs.families.insert(FontFamily::Name(family.into()), list);
+        ctx.set_fonts(defs);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Actions
+
+    fn run(&mut self, ctx: &egui::Context, a: Action) {
+        use Action::*;
+        match a {
+            NewTab => self.new_tab(),
+            NewWindow => spawn_window(),
+            Open => self.open_dialog(ctx),
+            Save => {
+                let i = self.active;
+                self.save(ctx, i);
+            }
+            SaveAs => {
+                let i = self.active;
+                self.save_as(ctx, i);
+            }
+            SaveAll => self.save_all(ctx),
+            CloseTab => {
+                let i = self.active;
+                self.close_tab(ctx, i);
+            }
+            CloseWindow => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            ReopenClosed => self.reopen_closed(),
+            Undo => {
+                self.focus_editor = true;
+                self.inject.push(key_event(Key::Z, ctrl()));
+            }
+            Redo => {
+                self.focus_editor = true;
+                self.inject.push(key_event(Key::Y, ctrl()));
+            }
+            Cut => {
+                self.focus_editor = true;
+                self.inject.push(Event::Cut);
+            }
+            Copy => {
+                self.focus_editor = true;
+                self.inject.push(Event::Copy);
+            }
+            Paste => {
+                self.focus_editor = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
+            Delete => {
+                self.focus_editor = true;
+                self.inject.push(key_event(Key::Delete, Modifiers::NONE));
+            }
+            Find => self.open_find(false),
+            Replace => self.open_find(true),
+            FindNext => self.find_step(true),
+            FindPrev => self.find_step(false),
+            GoTo => {
+                let line = self.docs[self.active].stats.line.max(1);
+                self.goto = Some(self::GoTo { text: line.to_string(), error: false, focus: true });
+            }
+            SelectAll => {
+                self.select_all_pending = true;
+                let n = self.doc().text.chars().count();
+                self.doc().cursor = (n, 0);
+                self.set_cursor = Some((n, 0));
+                self.focus_editor = true;
+            }
+            TimeDate => self.insert_time_date(),
+            Font => {
+                self.font_dlg = Some(FontDlg { families: settings::font_families(), filter: String::new(), family: self.settings.font_family.clone(), size: self.settings.font_size });
+            }
+            ZoomIn => self.set_zoom(settings::zoom_step(self.settings.zoom, true)),
+            ZoomOut => self.set_zoom(settings::zoom_step(self.settings.zoom, false)),
+            ZoomReset => self.set_zoom(100),
+            ToggleStatusBar => {
+                self.settings.status_bar = !self.settings.status_bar;
+                self.settings.save();
+            }
+            ToggleLineNumbers => {
+                self.settings.line_numbers = !self.settings.line_numbers;
+                self.settings.save();
+            }
+            ToggleWordWrap => {
+                self.settings.word_wrap = !self.settings.word_wrap;
+                self.settings.save();
+                self.scroll_to_cursor = true;
+            }
+            SetEol(e) => {
+                let d = self.doc();
+                if d.eol != e {
+                    d.eol = e;
+                    d.edited();
+                }
+            }
+            SetEncoding(e) => {
+                let d = self.doc();
+                if d.encoding != e {
+                    d.encoding = e;
+                    d.edited();
+                }
+            }
+            SetLanguage(i) => {
+                if let Some((code, _)) = w11ui::i18n::LANGUAGES.get(i) {
+                    w11ui::i18n::set(code);
+                    self.settings.language = code.to_string();
+                    self.settings.save();
+                }
+            }
+            NextTab => {
+                let n = self.docs.len();
+                let a = (self.active + 1) % n;
+                self.activate(a);
+            }
+            PrevTab => {
+                let n = self.docs.len();
+                let a = (self.active + n - 1) % n;
+                self.activate(a);
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        use Action::*;
+        let c = cmd();
+        let cs = Modifiers::COMMAND | Modifiers::SHIFT;
+        let ca = Modifiers::COMMAND | Modifiers::ALT;
+        // the more specific ones first: Ctrl+N would also match Ctrl+Shift+N
+        let list: &[(Modifiers, Key, Action)] = &[
+            (cs, Key::N, NewWindow),
+            (cs, Key::S, SaveAs),
+            (ca, Key::S, SaveAll),
+            (cs, Key::W, CloseWindow),
+            (cs, Key::T, ReopenClosed),
+            (cs, Key::Tab, PrevTab),
+            (Modifiers::SHIFT, Key::F3, FindPrev),
+            (c, Key::N, NewTab),
+            (c, Key::T, NewTab),
+            (c, Key::O, Open),
+            (c, Key::S, Save),
+            (c, Key::W, CloseTab),
+            (c, Key::F, Find),
+            (c, Key::H, Replace),
+            (c, Key::G, GoTo),
+            (c, Key::Plus, ZoomIn),
+            (c, Key::Equals, ZoomIn),
+            (c, Key::Minus, ZoomOut),
+            (c, Key::Num0, ZoomReset),
+            (c, Key::Tab, NextTab),
+            (c, Key::PageDown, NextTab),
+            (c, Key::PageUp, PrevTab),
+            (Modifiers::NONE, Key::F3, FindNext),
+            (Modifiers::NONE, Key::F5, TimeDate),
+        ];
+        let mut out = vec![];
+        ctx.input_mut(|i| {
+            for (m, k, a) in list {
+                if i.consume_shortcut(&KeyboardShortcut::new(*m, *k)) {
+                    out.push(*a);
+                }
+            }
+        });
+        // Ctrl + mouse wheel
+        let z = ctx.input(|i| if i.modifiers.command { i.zoom_delta() } else { 1.0 });
+        if z != 1.0 {
+            self.zoom_acc *= z;
+            if self.zoom_acc > 1.08 {
+                out.push(ZoomIn);
+                self.zoom_acc = 1.0;
+            } else if self.zoom_acc < 1.0 / 1.08 {
+                out.push(ZoomOut);
+                self.zoom_acc = 1.0;
+            }
+        }
+        self.pending.extend(out);
+    }
+
+    fn menu_state(&self) -> MenuState {
+        let d = &self.docs[self.active];
+        MenuState {
+            has_selection: d.cursor.0 != d.cursor.1,
+            can_reopen: !self.closed.is_empty(),
+            word_wrap: self.settings.word_wrap,
+            line_numbers: self.settings.line_numbers,
+            status_bar: self.settings.status_bar,
+            eol: d.eol,
+            encoding: d.encoding,
+            lang: w11ui::i18n::current(),
+        }
+    }
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// New window = new process, starting with an empty tab.
+fn spawn_window() {
+    if let Ok(exe) = std::env::current_exe() {
+        use std::os::unix::process::CommandExt;
+        let _ = std::process::Command::new(exe).arg(crate::NEW_WINDOW_ARG).process_group(0).spawn();
+    }
+}
+
+/// 1234567 -> "1,234,567" (or "1.234.567" in Vietnamese).
+fn group(n: usize) -> String {
+    let sep = if w11ui::i18n::current() == "vi" { '.' } else { ',' };
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(sep);
+        }
+        out.push(ch);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Frame
+
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(d) = &mut self.dnd {
+            d.fix_input(raw);
+        }
+        if let Some(t) = &mut self.ti {
+            t.inject(raw);
+        }
+        raw.events.append(&mut self.inject);
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if self.first_frame {
+            self.first_frame = false;
+            match Dnd::new(frame, &ctx) {
+                Ok(d) => self.dnd = Some(d),
+                Err(e) => eprintln!("{e}"),
+            }
+            match TextInput::new(frame, &ctx) {
+                Ok(t) => self.ti = Some(t),
+                Err(e) => eprintln!("{e} (using winit's input method support)"),
+            }
+            let f = self.settings.font_family.clone();
+            self.load_font(&ctx, &f);
+        } else {
+            // fonts added last frame are usable now
+            self.fonts_ready.extend(self.fonts_loaded.iter().cloned());
+        }
+        if let Some(m) = &mut self.menu {
+            m.attach(frame);
+            self.pending.extend(m.poll());
+        }
+        w11ui::sysconf::poll(&ctx);
+
+        // Closing (title bar button, Alt+F4, Ctrl+Shift+W, logout): save, never ask
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.shutdown();
+        }
+
+        let modal = self.goto.is_some() || self.font_dlg.is_some() || self.error.is_some();
+        if !modal {
+            self.shortcuts(&ctx);
+        }
+        self.handle_drops(&ctx);
+        self.poll_file_dialog(&ctx);
+        for a in std::mem::take(&mut self.pending) {
+            self.run(&ctx, a);
+        }
+        self.active = self.active.min(self.docs.len() - 1);
+
+        let mut out: Vec<Action> = vec![];
+        self.title_bar(ui);
+        let menus = menu::build(&self.menu_state());
+        // menu shown by the Plasma Global Menu: no menu bar in the window
+        if !self.menu.as_ref().is_some_and(|m| m.is_shown()) {
+            self.menu_bar(ui, &menus, &mut out);
+        }
+        if self.settings.status_bar {
+            self.status_bar(ui, &mut out);
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin { left: 14, right: 2, top: 8, bottom: 0 }))
+            .show(ui, |ui| self.editor(ui));
+        self.find_box(&ctx);
+        self.modals(&ctx);
+        self.pending.extend(out);
+
+        if let Some(m) = &mut self.menu {
+            m.set(menu::global(&menus));
+        }
+
+        // Periodic session save (on a background thread) when something changed
+        let every = self.settings.backup_every();
+        if self.needs_session_write() && self.last_autosave.elapsed() >= every && !self.closing {
+            self.save_session();
+        }
+        if self.needs_session_write() {
+            ctx.request_repaint_after(every.saturating_sub(self.last_autosave.elapsed()).max(Duration::from_millis(200)));
+        }
+
+        // Input method: tell it what is around the cursor (must run after every TextEdit)
+        if let Some(t) = &mut self.ti {
+            let s = if !self.editor_focused {
+                None
+            } else if let Some(w) = &self.win {
+                // large file: the window holds the text around the cursor
+                let d = &self.docs[self.active];
+                Some(w.surrounding(d.cursor))
+            } else {
+                Some(self.docs[self.active].surrounding())
+            };
+            t.update(&ctx, s, self.editor_focused);
+        }
+
+        w11ui::chrome::window_frame(ui);
+        let title = tr!("app.title", name = self.docs[self.active].title());
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
+        if !self.pending.is_empty() || !self.inject.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+impl App {
+    fn handle_drops(&mut self, ctx: &egui::Context) {
+        let mut paths: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        if let Some(d) = &mut self.dnd {
+            for ev in d.poll() {
+                if let DndEvent::Drop { paths: p, .. } = ev {
+                    paths.extend(p);
+                }
+            }
+        }
+        for p in paths {
+            if p.is_file() {
+                self.open_path(&p);
+            }
+        }
+    }
+
+    fn title_bar(&mut self, ui: &mut Ui) {
+        let titles: Vec<(String, Option<String>, bool)> =
+            self.docs.iter().map(|d| (d.title(), d.path.as_ref().map(|p| p.display().to_string()), d.modified)).collect();
+        let strip = w11ui::chrome::title_bar(ui, "titlebar", |ui| {
+            let tabs: Vec<w11ui::tabs::Tab<'_>> = titles
+                .iter()
+                .map(|(t, tip, m)| w11ui::tabs::Tab { title: t, tooltip: tip.as_deref(), icon: TabIcon::None, modified: *m })
+                .collect();
+            w11ui::tabs::tab_strip_ex(ui, &tabs, self.active, 80.0, None)
+        });
+        let ctx = ui.ctx().clone();
+        for ev in strip.events {
+            match ev {
+                TabEvent::Select(i) => {
+                    if i != self.active {
+                        self.activate(i);
+                    }
+                }
+                TabEvent::Close(i) => self.close_tab(&ctx, i),
+                TabEvent::New => self.new_tab(),
+                TabEvent::Move(from, to) => {
+                    if from < self.docs.len() && to < self.docs.len() {
+                        let d = self.docs.remove(from);
+                        self.docs.insert(to, d);
+                        self.active = to;
+                        self.structure_dirty = true;
+                    }
+                }
+                TabEvent::DragOut(_) => {}
+            }
+        }
+    }
+
+    fn menu_bar(&mut self, ui: &mut Ui, menus: &[(String, Vec<Entry>)], out: &mut Vec<Action>) {
+        egui::Panel::top("menubar")
+            .frame(egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin { left: 6, right: 6, top: 2, bottom: 2 }))
+            .show_separator_line(true)
+            .show(ui, |ui| {
+                egui::MenuBar::new().ui(ui, |ui| {
+                    for (label, entries) in menus {
+                        ui.menu_button(label.replace('_', ""), |ui| {
+                            ctxmenu::begin(ui);
+                            entries_ui(ui, entries, out);
+                        });
+                    }
+                });
+            });
+    }
+
+    fn status_bar(&mut self, ui: &mut Ui, out: &mut Vec<Action>) {
+        let d = &mut self.docs[self.active];
+        match self.win.as_ref().filter(|w| w.doc_id == d.id && w.synced == d.generation) {
+            Some(w) => {
+                if d.stats.key != (d.generation, d.cursor.0, d.cursor.1) {
+                    d.stats = w.stats(d);
+                }
+            }
+            None => d.update_stats(),
+        }
+        let st = d.stats.clone();
+        let (eol, enc) = (d.eol, d.encoding);
+        let zoom = self.settings.zoom;
+        egui::Panel::bottom("status")
+            .frame(egui::Frame::new().fill(w11ui::style::title_fill(ui.visuals())).inner_margin(egui::Margin::symmetric(12, 3)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    // plain text items, like Windows Notepad (hover still highlights)
+                    let w = &mut ui.visuals_mut().widgets;
+                    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                    w.inactive.bg_stroke = egui::Stroke::NONE;
+                    let small = |s: String| RichText::new(s).size(12.0);
+                    ui.label(small(tr!("status.ln_col", l = group(st.line), c = group(st.col))));
+                    ui.separator();
+                    let chars = if st.selected > 0 {
+                        tr!("status.selected", s = group(st.selected), n = group(st.chars))
+                    } else {
+                        tr!("status.chars", n = group(st.chars))
+                    };
+                    ui.label(small(chars));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        ui.menu_button(small(enc.label().to_string()), |ui| {
+                            ctxmenu::begin(ui);
+                            for e in Encoding::ALL {
+                                if ctxmenu::check(ui, e == enc, e.label()).clicked() {
+                                    out.push(Action::SetEncoding(e));
+                                    ui.close();
+                                }
+                            }
+                        });
+                        ui.separator();
+                        ui.menu_button(small(eol.label().to_string()), |ui| {
+                            ctxmenu::begin(ui);
+                            for e in [Eol::Lf, Eol::Crlf] {
+                                if ctxmenu::check(ui, e == eol, e.label()).clicked() {
+                                    out.push(Action::SetEol(e));
+                                    ui.close();
+                                }
+                            }
+                        });
+                        ui.separator();
+                        if ui.add(egui::Label::new(small(format!("{zoom}%"))).sense(egui::Sense::click())).on_hover_text(tr!("act.zoom_reset")).clicked() {
+                            out.push(Action::ZoomReset);
+                        }
+                    });
+                });
+            });
+    }
+
+    fn conflict_banner(&mut self, ui: &mut Ui) {
+        let d = &mut self.docs[self.active];
+        if !d.conflict {
+            return;
+        }
+        let mut choice = None;
+        egui::Frame::new().fill(ui.visuals().warn_fg_color.gamma_multiply(0.18)).corner_radius(6).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr!("conflict.text", name = d.title()));
+                if ui.button(tr!("conflict.reload")).clicked() {
+                    choice = Some(true);
+                }
+                if ui.button(tr!("conflict.keep")).clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        ui.add_space(6.0);
+        match choice {
+            Some(true) => {
+                if let Some(p) = d.path.clone() {
+                    if let Ok(mut n) = Doc::open(&p) {
+                        n.id = d.id.clone();
+                        *d = n;
+                        self.structure_dirty = true;
+                    }
+                }
+            }
+            Some(false) => {
+                d.conflict = false;
+                d.disk_mtime = d.path.as_deref().and_then(crate::doc::mtime);
+                self.structure_dirty = true;
+            }
+            None => {}
+        }
+    }
+
+    fn editor(&mut self, ui: &mut Ui) {
+        self.conflict_banner(ui);
+        let ctx = ui.ctx().clone();
+        let font = self.editor_font();
+        let wrap = self.settings.word_wrap;
+        let show_numbers = self.settings.line_numbers;
+        let color = ui.visuals().text_color();
+        let row_h = ctx.fonts_mut(|f| f.row_height(&font));
+        let d = &mut self.docs[self.active];
+        let id = Id::unique(("editor", d.id.as_str()));
+        let large = d.text.len() > crate::editor::LARGE;
+
+        // ----- large file: only a window of lines goes into the TextEdit
+        let mut set_local: Option<(usize, usize)> = None;
+        if large {
+            // our own undo/redo (Ctrl+Z, Ctrl+Y, Ctrl+Shift+Z, and the menu's Undo/Redo)
+            let (u, r) = ctx.input_mut(|i| {
+                let r = i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || i.consume_key(Modifiers::COMMAND, Key::Y);
+                (i.consume_key(Modifiers::COMMAND, Key::Z), r)
+            });
+            if u || r {
+                if let Some(c) = crate::editor::undo(d, r) {
+                    d.cursor = c;
+                    self.set_cursor = Some(c);
+                    self.scroll_to_cursor = true;
+                }
+            }
+            let w_ok = self.win.as_ref().is_some_and(|w| w.doc_id == d.id && w.synced == d.generation);
+            if !w_ok {
+                // new tab, or the text was changed outside the editor (replace, reload…)
+                let line = crate::editor::line_of_char(&d.text, d.cursor.0);
+                let line = if d.restore_scroll { (d.scroll[1] / row_h) as usize + 20 } else { line };
+                self.win = Some(crate::editor::Win::place(d, line, false, row_h));
+                self.set_cursor = self.set_cursor.or(Some(d.cursor));
+                if !d.restore_scroll {
+                    self.scroll_to_cursor = true;
+                }
+            }
+            let w = self.win.as_mut().unwrap();
+            // Ctrl+Home / Ctrl+End go to the real start / end of the document
+            let (home, end) = ctx.input_mut(|i| {
+                (i.consume_key(Modifiers::COMMAND, Key::Home), i.consume_key(Modifiers::COMMAND, Key::End))
+            });
+            if home {
+                self.set_cursor = Some((0, 0));
+                self.scroll_to_cursor = true;
+            } else if end {
+                let n = d.stats_chars();
+                self.set_cursor = Some((n, n));
+                self.scroll_to_cursor = true;
+            }
+            // typing while the cursor is outside the window: back to the cursor first
+            if w.parked && ctx.memory(|m| m.has_focus(id)) {
+                let typing = ctx.input(|i| {
+                    i.events.iter().any(|e| matches!(e, Event::Text(_) | Event::Paste(_) | Event::Cut | Event::Copy | Event::Ime(_) | Event::Key { pressed: true, .. }))
+                });
+                if typing {
+                    self.set_cursor = self.set_cursor.or(Some(d.cursor));
+                    self.scroll_to_cursor = true;
+                }
+            }
+            if let Some((p, s)) = self.set_cursor.take() {
+                d.cursor = (p, s);
+                w.parked = false;
+                if self.select_all_pending {
+                    *w = crate::editor::Win::place(d, 0, true, w.row_h);
+                } else if !w.contains_char(p) || (w.all && p == s) {
+                    let line = crate::editor::line_of_char(&d.text, p);
+                    *w = crate::editor::Win::place(d, line, false, w.row_h);
+                }
+                set_local = Some((p.saturating_sub(w.start_char).min(w.chars), s.saturating_sub(w.start_char).min(w.chars)));
+                let mut st = TextEdit::load_state(&ctx, id).unwrap_or_default();
+                if w.fresh {
+                    st.clear_undoer();
+                    w.fresh = false;
+                }
+                st.store(&ctx, id);
+            }
+            self.select_all_pending = false;
+        } else {
+            self.win = None;
+            if let Some(c) = self.set_cursor.take() {
+                set_local = Some(c);
+                d.cursor = c;
+            }
+            self.select_all_pending = false;
+        }
+        if let Some((p, s)) = set_local {
+            let mut state = TextEdit::load_state(&ctx, id).unwrap_or_default();
+            state.cursor.set_char_range(Some(CCursorRange { primary: CCursor::new(p), secondary: CCursor::new(s), h_pos: None }));
+            state.store(&ctx, id);
+        }
+        if self.focus_editor && self.goto.is_none() && self.font_dlg.is_none() && !(self.find.open && self.find.focus_query) {
+            ctx.memory_mut(|m| m.request_focus(id));
+            self.focus_editor = false;
+        }
+        let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
+            let job = LayoutJob::simple(buf.as_str().to_owned(), font.clone(), color, if wrap { wrap_width } else { f32::INFINITY });
+            ui.fonts_mut(|f| f.layout_job(job))
+        };
+        let mut scroll = if wrap { egui::ScrollArea::vertical() } else { egui::ScrollArea::both() };
+        let mut scroll_to = std::mem::take(&mut self.scroll_to_cursor);
+        if std::mem::take(&mut d.restore_scroll) {
+            // reopened tab: back where it was, not just "cursor somewhere in view"
+            scroll = scroll.scroll_offset(vec2(d.scroll[0], d.scroll[1]));
+            scroll_to = false;
+        }
+        let total_lines = match &self.win {
+            Some(w) => w.total_lines,
+            None => d.line_count(),
+        };
+        let gutter = if show_numbers {
+            let digits = total_lines.max(1).to_string().len().max(3) as f32;
+            let cw = ctx.fonts_mut(|f| f.glyph_width(&font, '0'));
+            digits * cw + 18.0
+        } else {
+            0.0
+        };
+        let ti = &self.ti;
+        let win = &mut self.win;
+        let mut focused = false;
+        let mut rect = Rect::NOTHING;
+        let mut rewindow: Option<usize> = None;
+        let cur_line = d.stats.line;
+        let sout = scroll.id_salt(("scroll", d.id.as_str())).auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let est_h = win.as_ref().map_or(row_h, |w| if w.row_h > 0.0 { w.row_h } else { row_h });
+            if let Some(w) = win.as_ref() {
+                ui.add_space(w.start_line as f32 * est_h);
+            }
+            let base_line = win.as_ref().map_or(0, |w| w.start_line);
+            let size = ui.available_size();
+            let min = if win.is_some() { vec2(size.x - gutter, 0.0) } else { size - vec2(gutter, 0.0) };
+            let inner = ui.horizontal_top(|ui| {
+                ui.add_space(gutter);
+                let buf: &mut String = match win.as_mut() {
+                    Some(w) => &mut w.text,
+                    None => &mut d.text,
+                };
+                let out = TextEdit::multiline(buf)
+                    .id(id)
+                    .frame(egui::Frame::NONE)
+                    .margin(egui::Margin::ZERO)
+                    .font(font.clone())
+                    .desired_width(f32::INFINITY)
+                    .min_size(min)
+                    .lock_focus(true)
+                    .layouter(&mut layouter)
+                    .show(ui);
+                out
+            });
+            let out = inner.inner;
+            if out.response.changed() {
+                match win.as_mut() {
+                    Some(w) => w.commit(d, ui.input(|i| i.time)),
+                    None => d.edited(),
+                }
+            }
+            // a parked cursor only moves when the user clicks into the text
+            let parked = match win.as_mut() {
+                Some(w) if w.parked => {
+                    if out.response.clicked() || out.response.drag_started() || out.response.changed() {
+                        w.parked = false;
+                    }
+                    w.parked
+                }
+                _ => false,
+            };
+            if let Some(r) = out.cursor_range.filter(|_| !parked) {
+                let off = win.as_ref().map_or(0, |w| w.start_char);
+                d.cursor = (off + r.primary.index.0, off + r.secondary.index.0);
+                if scroll_to {
+                    let c = out.galley.pos_from_cursor(r.primary).translate(out.galley_pos.to_vec2());
+                    if let Some(w) = win.as_mut() {
+                        // large file: jump, do not glide through the whole document
+                        ui.scroll_to_rect_animation(c.expand2(vec2(40.0, 30.0)), Some(Align::Center), egui::style::ScrollAnimation::none());
+                        w.settle = 2;
+                    } else {
+                        ui.scroll_to_rect(c.expand2(vec2(40.0, 30.0)), Some(Align::Center));
+                    }
+                }
+            }
+            if show_numbers {
+                crate::editor::paint_line_numbers(ui, &out, base_line, gutter, &font, cur_line);
+            }
+            focused = out.response.has_focus();
+            if focused {
+                if let Some(t) = ti {
+                    t.paint_preedit(ui, &out);
+                }
+            }
+            if let Some(w) = win.as_mut() {
+                w.row_h = if wrap { out.galley.size().y / (w.end_line - w.start_line + 1) as f32 } else { row_h };
+                let below = w.total_lines.saturating_sub(w.end_line + 1);
+                ui.add_space(below as f32 * w.row_h.max(1.0));
+                // keep the window around what is on screen, and around the cursor
+                let top = w.start_line as f32 * w.row_h;
+                let bottom = top + out.galley.size().y;
+                let view = ui.clip_rect();
+                let (vt, vb) = (view.min.y - out.galley_pos.y + top, view.max.y - out.galley_pos.y + top);
+                let margin = 40.0 * w.row_h;
+                // (not while a jump of the cursor is still scrolling there)
+                if scroll_to || w.settle > 0 {
+                    w.settle = w.settle.saturating_sub(1);
+                } else if (vt < top + margin && w.start_line > 0) || (vb > bottom - margin && w.end_line + 1 < w.total_lines) {
+                    let center = (vt + vb) / 2.0;
+                    let line = if center < top {
+                        center / w.row_h
+                    } else if center > bottom {
+                        w.end_line as f32 + (center - bottom) / w.row_h
+                    } else {
+                        w.start_line as f32 + (center - top) / w.row_h
+                    };
+                    rewindow = Some(line.max(0.0) as usize);
+                } else if focused && !w.all && !w.parked {
+                    let local = out.cursor_range.map_or(0, |r| r.primary.index.0);
+                    let lline = crate::editor::line_of_char(&w.text, local);
+                    let near = 60;
+                    if (lline < near && w.start_line > 0) || (w.end_line - w.start_line).saturating_sub(lline) < near && w.end_line + 1 < w.total_lines {
+                        rewindow = Some(w.start_line + lline);
+                    }
+                }
+                if w.all && d.cursor.0 == d.cursor.1 {
+                    rewindow = Some(w.start_line + crate::editor::line_of_char(&w.text, d.cursor.0 - w.start_char));
+                }
+            }
+            rect = ui.clip_rect();
+        });
+        if let (Some(line), Some(w)) = (rewindow, self.win.as_mut()) {
+            *w = crate::editor::Win::place(d, line, false, w.row_h);
+            // keep the cursor where it was in the document
+            if w.contains_char(d.cursor.0) && w.contains_char(d.cursor.1) {
+                self.set_cursor = Some(d.cursor);
+            } else {
+                w.parked = true;
+                let mut st = TextEdit::load_state(&ctx, id).unwrap_or_default();
+                st.cursor.set_char_range(None);
+                st.clear_undoer();
+                w.fresh = false;
+                st.store(&ctx, id);
+            }
+            ctx.request_repaint();
+        }
+        let o = sout.state.clamped_offset();
+        d.scroll = [o.x, o.y];
+        self.editor_focused = focused;
+        self.editor_rect = rect;
+    }
+
+    fn find_box(&mut self, ctx: &egui::Context) {
+        if !self.find.open {
+            return;
+        }
+        let mut act: Vec<Action> = vec![];
+        let mut close = false;
+        let mut replace_one = false;
+        let mut replace_all = false;
+        let w = 380.0;
+        let pos = egui::pos2(self.editor_rect.max.x - w - 24.0, self.editor_rect.min.y + 8.0);
+        let fb = &mut self.find;
+        egui::Area::new(Id::unique("find_box")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).inner_margin(8).show(ui, |ui| {
+                ui.set_width(w);
+                ui.horizontal(|ui| {
+                    let arrow = if fb.replace { Icon::ChevronDown } else { Icon::ChevronRight };
+                    if icons::button(ui, arrow, &tr!("find.toggle_replace"), false).clicked() {
+                        fb.replace = !fb.replace;
+                    }
+                    let q = ui.add(TextEdit::singleline(&mut fb.query).hint_text(tr!("find.find")).desired_width(w - 150.0).id(Id::unique("find_query")));
+                    if fb.focus_query {
+                        q.request_focus();
+                        fb.focus_query = false;
+                    }
+                    if q.changed() {
+                        fb.not_found = false;
+                    }
+                    if q.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        act.push(if ui.input(|i| i.modifiers.shift) { Action::FindPrev } else { Action::FindNext });
+                        fb.focus_query = true;
+                    }
+                    if ui.button("↑").on_hover_text(tr!("act.find_prev")).clicked() {
+                        act.push(Action::FindPrev);
+                    }
+                    if ui.button("↓").on_hover_text(tr!("act.find_next")).clicked() {
+                        act.push(Action::FindNext);
+                    }
+                    let opt = icons::button(ui, Icon::More, &tr!("find.options"), false);
+                    egui::Popup::menu(&opt).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                        ctxmenu::begin(ui);
+                        if ctxmenu::check(ui, fb.case, &tr!("find.match_case")).clicked() {
+                            fb.case = !fb.case;
+                        }
+                        if ctxmenu::check(ui, fb.wrap, &tr!("find.wrap")).clicked() {
+                            fb.wrap = !fb.wrap;
+                        }
+                    });
+                    if icons::button(ui, Icon::Close, &tr!("find.close"), false).clicked() {
+                        close = true;
+                    }
+                });
+                if fb.replace {
+                    ui.horizontal(|ui| {
+                        ui.add_space(30.0);
+                        ui.add(TextEdit::singleline(&mut fb.with).hint_text(tr!("find.replace_with")).desired_width(w - 230.0));
+                        if ui.button(tr!("find.replace_one")).clicked() {
+                            replace_one = true;
+                        }
+                        if ui.button(tr!("find.replace_all")).clicked() {
+                            replace_all = true;
+                        }
+                    });
+                }
+                if fb.not_found || fb.message.is_some() {
+                    let msg = fb.message.clone().unwrap_or_else(|| tr!("find.not_found"));
+                    ui.label(RichText::new(msg).size(12.0).color(if fb.not_found { Color32::from_rgb(0xE0, 0x60, 0x50) } else { ui.visuals().weak_text_color() }));
+                }
+            });
+        });
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            close = true;
+        }
+        if close {
+            self.find.open = false;
+            self.find.message = None;
+            self.find.not_found = false;
+            self.focus_editor = true;
+        }
+        if replace_one {
+            self.replace_one();
+        }
+        if replace_all {
+            self.replace_all();
+        }
+        self.pending.extend(act);
+    }
+
+    fn modals(&mut self, ctx: &egui::Context) {
+        // Go to line
+        if let Some(g) = &mut self.goto {
+            let mut go = false;
+            let mut cancel = false;
+            let m = egui::Modal::new(Id::unique("goto")).show(ctx, |ui| {
+                ui.set_width(300.0);
+                ui.heading(tr!("goto.title"));
+                ui.add_space(6.0);
+                ui.label(tr!("goto.line"));
+                let r = ui.add(TextEdit::singleline(&mut g.text).desired_width(f32::INFINITY));
+                if g.focus {
+                    r.request_focus();
+                    g.focus = false;
+                }
+                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    go = true;
+                }
+                if g.error {
+                    ui.label(RichText::new(tr!("goto.beyond")).color(Color32::from_rgb(0xE0, 0x60, 0x50)).size(12.0));
+                }
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(tr!("dlg.cancel")).clicked() {
+                        cancel = true;
+                    }
+                    if ui.button(tr!("goto.go")).clicked() {
+                        go = true;
+                    }
+                });
+            });
+            if go {
+                let d = &self.docs[self.active];
+                let lines = d.text.matches('\n').count() + 1;
+                match g.text.trim().parse::<usize>() {
+                    Ok(n) if n >= 1 && n <= lines => {
+                        let b = if n == 1 { 0 } else { d.text.match_indices('\n').nth(n - 2).map_or(0, |(i, _)| i + 1) };
+                        let c = char_of(&d.text, b);
+                        self.goto = None;
+                        self.set_cursor = Some((c, c));
+                        self.scroll_to_cursor = true;
+                        self.focus_editor = true;
+                    }
+                    _ => {
+                        g.error = true;
+                        g.focus = true;
+                    }
+                }
+            } else if cancel || m.should_close() {
+                self.goto = None;
+                self.focus_editor = true;
+            }
+        }
+
+        // Font
+        if self.font_dlg.is_some() {
+            let mut apply = None;
+            let mut cancel = false;
+            let preview_font = self.editor_font();
+            let dlg = self.font_dlg.as_mut().unwrap();
+            let m = egui::Modal::new(Id::unique("font")).show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.heading(tr!("font.title"));
+                ui.add_space(6.0);
+                ui.columns(2, |cols| {
+                    let ui = &mut cols[0];
+                    ui.label(tr!("font.family"));
+                    ui.add(TextEdit::singleline(&mut dlg.filter).hint_text(tr!("font.filter")).desired_width(f32::INFINITY));
+                    egui::ScrollArea::vertical().id_salt("families").max_height(220.0).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        if ui.selectable_label(dlg.family.is_empty(), tr!("font.default")).clicked() {
+                            dlg.family.clear();
+                        }
+                        let f = dlg.filter.to_lowercase();
+                        for fam in dlg.families.iter().filter(|x| f.is_empty() || x.to_lowercase().contains(&f)) {
+                            if ui.selectable_label(dlg.family == *fam, fam).clicked() {
+                                dlg.family = fam.clone();
+                            }
+                        }
+                    });
+                    let ui = &mut cols[1];
+                    ui.label(tr!("font.size"));
+                    egui::ScrollArea::vertical().id_salt("sizes").max_height(250.0).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        for s in [8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 36.0, 48.0, 72.0] {
+                            if ui.selectable_label(dlg.size == s, format!("{s}")).clicked() {
+                                dlg.size = s;
+                            }
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                ui.label(RichText::new(tr!("font.preview")).font(FontId::new(dlg.size, preview_font.family.clone())));
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(tr!("dlg.cancel")).clicked() {
+                        cancel = true;
+                    }
+                    if ui.button(tr!("dlg.ok")).clicked() {
+                        apply = Some((dlg.family.clone(), dlg.size));
+                    }
+                });
+            });
+            if let Some((fam, size)) = apply {
+                self.load_font(ctx, &fam);
+                self.settings.font_family = fam;
+                self.settings.font_size = size;
+                self.settings.save();
+                self.font_dlg = None;
+                self.focus_editor = true;
+            } else if cancel || m.should_close() {
+                self.font_dlg = None;
+                self.focus_editor = true;
+            }
+        }
+
+        // Errors
+        if let Some(e) = self.error.clone() {
+            let mut ok = false;
+            let m = egui::Modal::new(Id::unique("error")).show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.heading(tr!("app.name"));
+                ui.add_space(6.0);
+                ui.label(e);
+                ui.add_space(8.0);
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button(tr!("dlg.ok")).clicked() {
+                        ok = true;
+                    }
+                });
+            });
+            if ok || m.should_close() {
+                self.error = None;
+                self.focus_editor = true;
+            }
+        }
+    }
+}
+
+fn entry_icon(a: Action) -> Option<Icon> {
+    Some(match a {
+        Action::NewTab => Icon::NewTab,
+        Action::Open => Icon::Open,
+        Action::Cut => Icon::Cut,
+        Action::Copy => Icon::Copy,
+        Action::Paste => Icon::Paste,
+        Action::Delete => Icon::Delete,
+        Action::Find => Icon::Search,
+        Action::CloseTab => Icon::Close,
+        _ => return None,
+    })
+}
+
+fn entries_ui(ui: &mut Ui, entries: &[Entry], out: &mut Vec<Action>) {
+    for e in entries {
+        match e {
+            Entry::Sep => ctxmenu::separator(ui),
+            Entry::Sub { label, children } => {
+                ctxmenu::submenu(ui, None, label, |ui| entries_ui(ui, children, out));
+            }
+            Entry::Item { label, action, keys, enabled, check, .. } => {
+                let icon = match check {
+                    Some(true) => Some(Icon::Check),
+                    Some(false) => None,
+                    None => entry_icon(*action),
+                };
+                if ctxmenu::item(ui, icon, label, &menu::keys_text(keys), *enabled).clicked() {
+                    out.push(*action);
+                    ui.close();
+                }
+            }
+        }
+    }
+}

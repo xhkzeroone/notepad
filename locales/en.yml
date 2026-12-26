@@ -1,0 +1,81 @@
+app:
+  name: Notepad
+  title: "%{name} - Notepad"
+doc:
+  untitled: Untitled
+menu:
+  file: _File
+  edit: _Edit
+  view: _View
+  language: Language
+act:
+  new_tab: New tab
+  new_window: New window
+  open: Open
+  reopen_closed: Reopen closed tab
+  save: Save
+  save_as: Save as
+  save_all: Save all
+  close_tab: Close tab
+  close_window: Close window
+  undo: Undo
+  redo: Redo
+  cut: Cut
+  copy: Copy
+  paste: Paste
+  delete: Delete
+  find: Find
+  find_next: Find next
+  find_prev: Find previous
+  replace: Replace
+  goto: Go to
+  select_all: Select all
+  time_date: Time/Date
+  font: Font
+  zoom: Zoom
+  zoom_in: Zoom in
+  zoom_out: Zoom out
+  zoom_reset: Restore default zoom
+  status_bar: Status bar
+  word_wrap: Word wrap
+  line_numbers: Line numbers
+  line_endings: Line endings
+  encoding: Encoding
+status:
+  ln_col: "Ln %{l}, Col %{c}"
+  chars: "%{n} characters"
+  selected: "%{s} of %{n} characters"
+find:
+  find: Find
+  replace_with: Replace
+  replace_one: Replace
+  replace_all: Replace all
+  match_case: Match case
+  wrap: Wrap around
+  options: Options
+  close: Close
+  toggle_replace: Toggle replace
+  not_found: "Cannot find the text"
+  replaced: "%{n} replaced"
+goto:
+  title: Go to line
+  line: "Line number"
+  go: Go to
+  beyond: The line number is beyond the total number of lines
+font:
+  title: Font
+  family: Family
+  size: Size
+  filter: Search fonts
+  default: "(System monospace)"
+  preview: "The quick brown fox jumps over the lazy dog. Tiếng Việt có dấu."
+dlg:
+  ok: OK
+  cancel: Cancel
+err:
+  open: "Cannot open %{p}: %{e}"
+  save: "Cannot save %{p}: %{e}"
+conflict:
+  text: "%{name} was changed by another program after this unsaved copy was kept."
+  reload: Reload from disk
+  keep: Keep my version

@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=Notepad
+GenericName=Text Editor
+GenericName[vi]=Trình soạn thảo văn bản
+Comment=Windows 11 style Notepad: tabs, and a session that never asks to save
+Comment[vi]=Notepad kiểu Windows 11: có tab, phiên làm việc không bao giờ hỏi lưu
+Exec=w11notepad %F
+Icon=w11notepad
+Terminal=false
+StartupNotify=true
+StartupWMClass=w11notepad
+Categories=Utility;TextEditor;
+Keywords=text;editor;notepad;txt;
+MimeType=text/plain;text/x-log;text/x-readme;text/csv;text/tab-separated-values;
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New window
+Name[vi]=Cửa sổ mới
+Exec=w11notepad --new-window
