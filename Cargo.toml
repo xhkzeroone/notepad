@@ -3,16 +3,18 @@ name = "notepad"
 version = "0.1.0"
 edition = "2024"
 description = "Windows 11 style Notepad for Linux (egui), with a session that is never lost"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/xhkzeroone/notepad"
 
 [[bin]]
 name = "notepad"
 path = "src/main.rs"
 
 [dependencies]
-w11ui = { path = "../w11ui" }
-eframe.workspace = true
-egui.workspace = true
-rust-i18n.workspace = true
+w11ui = { path = "w11ui" }
+eframe = "0.38.1"
+egui = "0.38.1"
+rust-i18n = "3"
 chrono = "0.4.46"
 libc = "0.2"
 serde = { version = "1.0.230", features = ["derive"] }

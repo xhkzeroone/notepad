@@ -2,13 +2,12 @@
 # Install Notepad for the current user only (nothing outside $HOME):
 #   ~/.local/bin/w11notepad, its .desktop file and icon, and make it the default app for
 #   plain text files (Dolphin, fexplorer and other apps that follow mimeapps.list).
-# Usage: notepad/install.sh            (build + install + set as default)
-#        notepad/install.sh --no-default
+# Usage: ./install.sh            (build + install + set as default)
+#        ./install.sh --no-default
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
-root=$(dirname "$here")
-cd "$root"
-cargo build --release -p notepad
+cd "$here"
+cargo build --release
 bin="${XDG_BIN_HOME:-$HOME/.local/bin}"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 mkdir -p "$bin" "$data/applications" "$data/icons/hicolor/scalable/apps" "$data/icons/hicolor/scalable/mimetypes" "$data/mime/packages"

@@ -3,9 +3,13 @@
 Windows 11 style Notepad for Linux (KDE Plasma first), built on `w11ui` + egui.
 
 ```sh
-cargo run --release -p notepad -- file.txt other.log   # open files
-notepad/install.sh                                     # install for this user + default app for text files
+git clone --recursive https://github.com/xhkzeroone/notepad.git   # w11ui is a submodule
+cd notepad
+cargo run --release -- file.txt other.log   # open files
+./install.sh                                # install for this user + default app for text files
 ```
+
+In an existing clone, `git submodule update --init` fetches `w11ui/`.
 
 ## Session: never asks "Save changes?"
 Works like Notepad++'s *session snapshot and periodic backup*:
@@ -32,3 +36,10 @@ preedit is drawn the way the input method asks (no hint = plain text, no underli
 ## Large files
 Files over 64 KB are edited through a window of 800 lines (the rest is spliced in), with
 Notepad's own undo history, so files of several MB stay smooth.
+
+## License
+Copyright (C) 2026 hong.kim
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version. See [LICENSE](LICENSE).
