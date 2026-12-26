@@ -89,7 +89,7 @@ fn cmd() -> Modifiers {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings, files: Vec<PathBuf>, new_window: bool) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, settings: Settings, files: Vec<PathBuf>, adopt: session::Adopt) -> Self {
         let ctx = &cc.egui_ctx;
         w11ui::style::install(ctx, &w11ui::style::Options::default());
         // Ctrl+= / Ctrl+- / Ctrl+0 zoom the text, not the whole window
@@ -101,7 +101,7 @@ impl App {
                 None
             }
         };
-        let (session, restored) = match Session::start(!new_window) {
+        let (session, restored) = match Session::start(adopt) {
             Ok((s, r)) => (Some(s), r),
             Err(e) => {
                 eprintln!("session: {e}");
@@ -262,6 +262,30 @@ impl App {
         let a = if self.active > i || (self.active == i && self.active >= self.docs.len()) { self.active.saturating_sub(1) } else { self.active };
         self.activate(a.min(self.docs.len() - 1));
         // the closed tab's text must be on disk right away
+        self.save_session();
+    }
+
+    /// Tab dragged out of the tab strip: it moves to a new window of its own, unsaved text,
+    /// cursor and all. The text is on disk (in a session folder) before the tab leaves here.
+    fn tear_off(&mut self, i: usize) {
+        if i >= self.docs.len() || self.docs.len() < 2 {
+            return;
+        }
+        let mut d = self.docs.remove(i);
+        let backup = d.backup.clone();
+        let started = session::Session::hand_off(&mut d).and_then(|dir| {
+            let exe = std::env::current_exe()?;
+            use std::os::unix::process::CommandExt;
+            std::process::Command::new(exe).arg(crate::TAKE_ARG).arg(&dir).process_group(0).spawn().map(|_| ())
+        });
+        if let Err(e) = started {
+            eprintln!("tear off: {e}");
+            d.backup = backup;
+            self.docs.insert(i, d);
+            return;
+        }
+        let a = if self.active > i || (self.active == i && self.active >= self.docs.len()) { self.active.saturating_sub(1) } else { self.active };
+        self.activate(a.min(self.docs.len() - 1));
         self.save_session();
     }
 
@@ -879,7 +903,7 @@ impl App {
                         self.structure_dirty = true;
                     }
                 }
-                TabEvent::DragOut(_) => {}
+                TabEvent::DragOut(i) => self.tear_off(i),
             }
         }
     }

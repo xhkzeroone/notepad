@@ -168,6 +168,12 @@ enum Msg {
     Remove(Sender<()>),
 }
 
+pub enum Adopt {
+    None,
+    All,
+    Only(PathBuf),
+}
+
 pub struct Session {
     tx: Sender<Msg>,
     _lock: Lock,
@@ -183,22 +189,30 @@ pub struct Restored {
 }
 
 impl Session {
-    /// New session for this window. With `adopt`, takes over the tabs of every session folder
-    /// that no running window holds.
-    pub fn start(adopt: bool) -> std::io::Result<(Session, Restored)> {
+    /// New session for this window. `Adopt::All` takes over the tabs of every session folder
+    /// that no running window holds; `Adopt::Only(dir)` just that folder (a torn-off tab).
+    pub fn start(adopt: Adopt) -> std::io::Result<(Session, Restored)> {
         let base = base_dir();
         fs::create_dir_all(&base)?;
         let mut restored = Restored { tabs: vec![], closed: vec![], active: 0 };
         let mut adopted = vec![];
-        if adopt {
-            let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&base)?
-                .flatten()
-                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path()))
-                .collect();
-            // oldest first, so the most recently closed window ends up last (and active)
-            dirs.sort();
-            for (_, dir) in dirs {
+        let dirs: Vec<PathBuf> = match adopt {
+            Adopt::None => vec![],
+            // only a folder of ours, never some path given on the command line
+            Adopt::Only(dir) => vec![dir].into_iter().filter(|d| d.parent() == Some(base.as_path())).collect(),
+            Adopt::All => {
+                let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&base)?
+                    .flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                    .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path()))
+                    .collect();
+                // oldest first, so the most recently closed window ends up last (and active)
+                dirs.sort();
+                dirs.into_iter().map(|(_, d)| d).collect()
+            }
+        };
+        {
+            for dir in dirs {
                 let Some(lock) = Lock::try_take(&dir.join("lock")) else { continue };
                 let file: SessionFile = match fs::read(dir.join("session.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
                     Some(f) => f,
@@ -243,6 +257,17 @@ impl Session {
         let wdir = dir;
         std::thread::Builder::new().name("session-writer".into()).spawn(move || writer(wdir, rx))?;
         Ok((Session { tx, _lock: lock, adopted }, restored))
+    }
+
+    /// A tab torn off into a new window: write it as a session folder of its own (not locked,
+    /// so if the new window never starts, the next Notepad adopts it like any leftover).
+    pub fn hand_off(d: &mut Doc) -> std::io::Result<PathBuf> {
+        let dir = base_dir().join(crate::doc::new_id());
+        d.backup = None;
+        d.session_gen = 0;
+        let snap = snapshot(std::slice::from_mut(d), &mut [], 0);
+        write_snapshot(&dir, &snap)?;
+        Ok(dir)
     }
 
     pub fn save(&mut self, snap: Snapshot) {
