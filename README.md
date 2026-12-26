@@ -2,6 +2,10 @@
 
 Windows 11 style Notepad for Linux (KDE Plasma first), built on `w11ui` + egui.
 
+| Tabs, unsaved dot, status bar | Find and replace (Ctrl+H) |
+|---|---|
+| ![Notepad with three tabs](docs/screenshots/tabs.png) | ![Find and replace](docs/screenshots/find.png) |
+
 ```sh
 git clone --recursive https://github.com/xhkzeroone/notepad.git   # w11ui is a submodule
 cd notepad
