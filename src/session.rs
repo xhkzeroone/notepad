@@ -270,6 +270,26 @@ impl Session {
         Ok(dir)
     }
 
+    /// Copy of a tab for dragging it to another window: written like [`Session::hand_off`],
+    /// but the tab stays here, as it was, until the drop is done.
+    pub fn export(d: &mut Doc) -> std::io::Result<PathBuf> {
+        let (backup, done) = (d.backup.take(), d.session_gen);
+        let r = Session::hand_off(d);
+        d.backup = backup;
+        d.session_gen = done;
+        r
+    }
+
+    /// Tabs of a folder made by [`Session::export`] (a tab dropped on this window). The folder
+    /// stays until [`discard`] is called, after the tabs are safe in this window's session.
+    pub fn take(dir: &Path) -> Vec<Doc> {
+        if dir.parent() != Some(base_dir().as_path()) {
+            return vec![];
+        }
+        let file: Option<SessionFile> = fs::read(dir.join("session.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        file.map(|f| f.tabs.iter().filter_map(|r| restore(dir, r)).collect()).unwrap_or_default()
+    }
+
     pub fn save(&mut self, snap: Snapshot) {
         let _ = self.tx.send(Msg::Save(snap));
     }
@@ -390,4 +410,11 @@ pub fn snapshot(tabs: &mut [Doc], closed: &mut [Doc], active: usize) -> Snapshot
         closed: closed.iter().filter(|d| needs_content(d) || d.path.is_some()).map(record).collect(),
     };
     Snapshot { json: serde_json::to_string_pretty(&file).unwrap_or_default(), writes, keep }
+}
+
+/// Remove a folder made by [`Session::export`] / [`Session::hand_off`].
+pub fn discard(dir: &Path) {
+    if dir.parent() == Some(base_dir().as_path()) {
+        let _ = fs::remove_dir_all(dir);
+    }
 }

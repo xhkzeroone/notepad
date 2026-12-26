@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use egui::text::{CCursor, CCursorRange, LayoutJob};
 use egui::{vec2, Align, Color32, Event, FontFamily, FontId, Id, Key, KeyboardShortcut, Modifiers, Rect, RichText, TextEdit, Ui};
 use w11ui::dnd::{Dnd, DndEvent};
+use w11ui::tabdrag::{Outcome, TabDrag};
 use w11ui::icons::{self, Icon};
 use w11ui::tabs::{TabEvent, TabIcon};
 use w11ui::textinput::TextInput;
@@ -57,6 +58,10 @@ pub struct App {
     structure_dirty: bool,
     menu: Option<GlobalMenu<Action>>,
     dnd: Option<Dnd>,
+    /// Drag a tab out into a new window, or into another Notepad window.
+    tabdrag: TabDrag,
+    /// Folder holding the copy of the tab being dragged: (tab id, folder).
+    export: Option<(String, PathBuf)>,
     ti: Option<TextInput>,
     first_frame: bool,
     /// Events for the next frame (menu Undo/Cut… become the keys the editor understands).
@@ -83,6 +88,8 @@ pub struct App {
     last_title: String,
     closing: bool,
 }
+
+const TAB_MIME: &str = "application/x-w11notepad-tab";
 
 fn cmd() -> Modifiers {
     Modifiers::COMMAND
@@ -118,6 +125,8 @@ impl App {
             structure_dirty: true,
             menu,
             dnd: None,
+            tabdrag: TabDrag::new(TAB_MIME),
+            export: None,
             ti: None,
             first_frame: true,
             inject: vec![],
@@ -287,6 +296,104 @@ impl App {
         let a = if self.active > i || (self.active == i && self.active >= self.docs.len()) { self.active.saturating_sub(1) } else { self.active };
         self.activate(a.min(self.docs.len() - 1));
         self.save_session();
+    }
+
+    /// What to do after a step of dragging a tab (see `w11ui::tabdrag`).
+    fn tab_outcome(&mut self, ctx: &egui::Context, o: Outcome) {
+        let find = |docs: &[Doc], id: &str| docs.iter().position(|d| d.id == id);
+        match o {
+            // a tab from another window: its text is in the folder it was exported to
+            Outcome::Received { at, payload } => {
+                let dir = PathBuf::from(payload);
+                let got = session::Session::take(&dir);
+                if got.is_empty() {
+                    return;
+                }
+                // one empty untouched tab is replaced, like opening a file
+                if self.docs.len() == 1 && self.docs[0].is_pristine() {
+                    self.docs.clear();
+                }
+                let mut at = at.min(self.docs.len());
+                let first = at;
+                for d in got {
+                    // the same file already open here, unchanged: keep the incoming copy only
+                    if let Some(p) = &d.path {
+                        if let Some(j) = self.docs.iter().position(|x| x.path.as_ref() == Some(p) && !x.modified) {
+                            self.docs.remove(j);
+                            if j < at {
+                                at -= 1;
+                            }
+                        }
+                    }
+                    self.docs.insert(at, d);
+                    at += 1;
+                }
+                self.activate(first.min(self.docs.len() - 1));
+                self.structure_dirty = true;
+                // the text must be in our own session before the other folder goes
+                self.save_session();
+                if let Some(s) = &mut self.session {
+                    s.flush();
+                }
+                session::discard(&dir);
+            }
+            Outcome::Reorder { id, to } => {
+                if let Some(from) = find(&self.docs, &id) {
+                    let to = w11ui::tabdrag::reorder_target(from, to, self.docs.len());
+                    let d = self.docs.remove(from);
+                    self.docs.insert(to, d);
+                    self.activate(to);
+                }
+                if let Some((x, dir)) = self.export.take() {
+                    if x == id {
+                        session::discard(&dir);
+                    }
+                }
+            }
+            // another window has the tab now
+            Outcome::Gone { id } => {
+                let Some(i) = find(&self.docs, &id) else { return };
+                self.docs.remove(i);
+                // the folder is the other window's now
+                self.export = None;
+                if self.docs.is_empty() {
+                    self.docs.push(Doc::empty(1));
+                    self.active = 0;
+                    self.save_session();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+                let a = if self.active > i || (self.active == i && self.active >= self.docs.len()) { self.active.saturating_sub(1) } else { self.active };
+                self.activate(a.min(self.docs.len() - 1));
+                self.save_session();
+            }
+            // dropped nowhere: a window of its own
+            Outcome::Detach { id, payload } => {
+                self.export = None;
+                let Some(i) = find(&self.docs, &id) else { return };
+                let Some(dir) = payload else {
+                    self.tear_off(i);
+                    return;
+                };
+                if self.docs.len() < 2 {
+                    session::discard(Path::new(&dir));
+                    return;
+                }
+                let started = std::env::current_exe().and_then(|exe| {
+                    use std::os::unix::process::CommandExt;
+                    std::process::Command::new(exe).arg(crate::TAKE_ARG).arg(&dir).process_group(0).spawn().map(|_| ())
+                });
+                if let Err(e) = started {
+                    eprintln!("tear off: {e}");
+                    session::discard(Path::new(&dir));
+                    return;
+                }
+                self.docs.remove(i);
+                let a = if self.active > i || (self.active == i && self.active >= self.docs.len()) { self.active.saturating_sub(1) } else { self.active };
+                self.activate(a.min(self.docs.len() - 1));
+                self.save_session();
+            }
+        }
     }
 
     fn reopen_closed(&mut self) {
@@ -861,12 +968,42 @@ impl eframe::App for App {
 impl App {
     fn handle_drops(&mut self, ctx: &egui::Context) {
         let mut paths: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
-        if let Some(d) = &mut self.dnd {
-            for ev in d.poll() {
-                if let DndEvent::Drop { paths: p, .. } = ev {
-                    paths.extend(p);
+        let events = match &mut self.dnd {
+            Some(d) => {
+                self.tabdrag.accept(ctx, d);
+                d.poll()
+            }
+            None => vec![],
+        };
+        for ev in events {
+            match self.tabdrag.event(ctx, ev) {
+                Ok(Some(o)) => self.tab_outcome(ctx, o),
+                Ok(None) => {}
+                Err(DndEvent::Drop { paths: p, .. }) => paths.extend(p),
+                Err(_) => {}
+            }
+        }
+        let docs = &mut self.docs;
+        let mut made = None;
+        let out = self.tabdrag.tick(ctx, self.dnd.as_mut(), |id| {
+            let d = docs.iter_mut().find(|d| d.id == id)?;
+            match session::Session::export(d) {
+                Ok(dir) => {
+                    let s = dir.to_string_lossy().into_owned();
+                    made = Some((id.to_owned(), dir));
+                    Some(s)
+                }
+                Err(e) => {
+                    eprintln!("tab drag: {e}");
+                    None
                 }
             }
+        });
+        if made.is_some() {
+            self.export = made;
+        }
+        if let Some(o) = out {
+            self.tab_outcome(ctx, o);
         }
         for p in paths {
             if p.is_file() {
@@ -883,9 +1020,10 @@ impl App {
                 .iter()
                 .map(|(t, tip, m)| w11ui::tabs::Tab { title: t, tooltip: tip.as_deref(), icon: TabIcon::None, modified: *m })
                 .collect();
-            w11ui::tabs::tab_strip_ex(ui, &tabs, self.active, 80.0, None)
+            w11ui::tabs::tab_strip_ex(ui, &tabs, self.active, 80.0, self.tabdrag.drop_x())
         });
         let ctx = ui.ctx().clone();
+        self.tabdrag.after_strip(&ctx, &strip, self.dnd.is_some());
         for ev in strip.events {
             match ev {
                 TabEvent::Select(i) => {
@@ -903,7 +1041,13 @@ impl App {
                         self.structure_dirty = true;
                     }
                 }
-                TabEvent::DragOut(i) => self.tear_off(i),
+                TabEvent::DragOut(i) => {
+                    if let Some(id) = self.docs.get(i).map(|d| d.id.clone()) {
+                        if let Some(o) = self.tabdrag.begin(&ctx, self.dnd.as_ref(), id) {
+                            self.tab_outcome(&ctx, o);
+                        }
+                    }
+                }
             }
         }
     }
