@@ -18,6 +18,8 @@ mod settings;
 pub const NEW_WINDOW_ARG: &str = "--new-window";
 /// `--take <session folder>`: open with the tab torn off another window.
 pub const TAKE_ARG: &str = "--take";
+/// App id: Wayland app id, and the folder of the single-instance sockets.
+pub const APP_ID: &str = "w11notepad";
 
 fn main() -> eframe::Result {
     let mut files = vec![];
@@ -37,11 +39,21 @@ fn main() -> eframe::Result {
             files.push(std::path::absolute(&p).unwrap_or(p));
         }
     }
+    // Files and a window already open: they become tabs there (the window used last)
+    if matches!(adopt, session::Adopt::All) && !files.is_empty() {
+        let list: Vec<String> = files
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        if w11ui::instance::forward(APP_ID, &list) {
+            return Ok(());
+        }
+    }
     let settings = settings::Settings::load();
     settings::init_language(&settings);
-    let opts = w11ui::chrome::native_options("Notepad", "w11notepad", [900.0, 640.0]);
+    let opts = w11ui::chrome::native_options("Notepad", APP_ID, [900.0, 640.0]);
     eframe::run_native(
-        "w11notepad",
+        APP_ID,
         opts,
         Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, files, adopt)))),
     )

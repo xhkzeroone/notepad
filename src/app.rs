@@ -12,6 +12,7 @@ use egui::{
 };
 use w11ui::dnd::{Dnd, DndEvent};
 use w11ui::icons::{self, Icon};
+use w11ui::instance::Instance;
 use w11ui::tabdrag::{Outcome, TabDrag};
 use w11ui::tabs::{TabEvent, TabIcon};
 use w11ui::textinput::TextInput;
@@ -89,6 +90,8 @@ pub struct App {
     zoom_acc: f32,
     last_title: String,
     closing: bool,
+    /// receives the files of a later `notepad FILE…`
+    instance: Option<Instance>,
 }
 
 const TAB_MIME: &str = "application/x-w11notepad-tab";
@@ -129,7 +132,15 @@ impl App {
                 )
             }
         };
+        let instance = match Instance::listen(crate::APP_ID, ctx) {
+            Ok(i) => Some(i),
+            Err(e) => {
+                eprintln!("instance: {e}");
+                None
+            }
+        };
         let mut app = App {
+            instance,
             settings,
             docs: restored.tabs,
             active: restored.active,
@@ -1041,6 +1052,24 @@ impl eframe::App for App {
             self.pending.extend(m.poll());
         }
         w11ui::sysconf::poll(&ctx);
+
+        // files from a later `notepad FILE…`: tabs here, window raised
+        let mut raise = false;
+        if let Some(inst) = &mut self.instance {
+            inst.set_focused(ctx.input(|i| i.focused));
+            for args in inst.poll() {
+                raise = true;
+                for a in args {
+                    self.open_path(Path::new(&a));
+                }
+            }
+        }
+        if raise {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        }
 
         // Closing (title bar button, Alt+F4, Ctrl+Shift+W, logout): save, never ask
         if ctx.input(|i| i.viewport().close_requested()) {
