@@ -77,6 +77,8 @@ pub struct App {
     fonts_loaded: HashSet<String>,
     fonts_ready: HashSet<String>,
     file_dlg: Option<dialogs::Pending>,
+    /// Main window, for opening file dialogs as its child.
+    window: Option<w11ui::filechooser::WindowRef>,
     /// Window of lines shown when the active tab is a large file.
     win: Option<crate::editor::Win>,
     select_all_pending: bool,
@@ -165,6 +167,7 @@ impl App {
             fonts_loaded: HashSet::new(),
             fonts_ready: HashSet::new(),
             file_dlg: None,
+            window: None,
             win: None,
             select_all_pending: false,
             save_all_running: false,
@@ -529,6 +532,7 @@ impl App {
             dialogs::Kind::SaveAs(d.id.clone()),
             &start,
             &tr!("act.save_as"),
+            self.window,
         ));
     }
 
@@ -546,12 +550,13 @@ impl App {
             dialogs::Kind::Open,
             &start,
             &tr!("act.open"),
+            self.window,
         ));
     }
 
     fn poll_file_dialog(&mut self, ctx: &egui::Context) {
-        let Some(p) = &self.file_dlg else { return };
-        let Some(paths) = p.poll() else { return };
+        let Some(p) = &mut self.file_dlg else { return };
+        let Some(paths) = p.poll(ctx) else { return };
         let p = self.file_dlg.take().unwrap();
         match p.kind {
             dialogs::Kind::Open => {
@@ -1081,6 +1086,7 @@ impl eframe::App for App {
             self.shortcuts(&ctx);
         }
         self.handle_drops(&ctx);
+        self.window = w11ui::filechooser::WindowRef::from_frame(frame);
         self.poll_file_dialog(&ctx);
         for a in std::mem::take(&mut self.pending) {
             self.run(&ctx, a);
