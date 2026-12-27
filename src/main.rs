@@ -27,7 +27,9 @@ fn main() -> eframe::Result {
         if a == NEW_WINDOW_ARG {
             adopt = session::Adopt::None;
         } else if a == TAKE_ARG {
-            adopt = args.next().map_or(session::Adopt::None, |d| session::Adopt::Only(d.into()));
+            adopt = args
+                .next()
+                .map_or(session::Adopt::None, |d| session::Adopt::Only(d.into()));
         } else if let Some(s) = a.to_str().and_then(|s| s.strip_prefix("file://")) {
             files.push(std::path::PathBuf::from(percent_decode(s)));
         } else {
@@ -38,7 +40,11 @@ fn main() -> eframe::Result {
     let settings = settings::Settings::load();
     settings::init_language(&settings);
     let opts = w11ui::chrome::native_options("Notepad", "w11notepad", [900.0, 640.0]);
-    eframe::run_native("w11notepad", opts, Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, files, adopt)))))
+    eframe::run_native(
+        "w11notepad",
+        opts,
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, files, adopt)))),
+    )
 }
 
 fn percent_decode(s: &str) -> String {
@@ -47,7 +53,10 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            if let Some(v) = s
+                .get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+            {
                 out.push(v);
                 i += 3;
                 continue;

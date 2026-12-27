@@ -6,7 +6,7 @@
 //! stands in for the rest (so the scroll bar keeps its size), edits are spliced back into the
 //! document, and the window moves along when the view or the cursor gets close to its edge.
 
-use egui::{pos2, Align2, FontId};
+use egui::{Align2, FontId, pos2};
 
 use crate::doc::Doc;
 
@@ -49,7 +49,11 @@ fn line_start(text: &str, line: usize) -> usize {
     if line == 0 {
         return 0;
     }
-    text.bytes().enumerate().filter(|(_, b)| *b == b'\n').nth(line - 1).map_or(text.len(), |(i, _)| i + 1)
+    text.bytes()
+        .enumerate()
+        .filter(|(_, b)| *b == b'\n')
+        .nth(line - 1)
+        .map_or(text.len(), |(i, _)| i + 1)
 }
 
 pub fn count_lines(text: &str) -> usize {
@@ -77,7 +81,11 @@ impl Win {
             (start, end)
         };
         let start_byte = line_start(&d.text, start_line);
-        let end_byte = if end_line >= last { d.text.len() } else { start_byte + line_start(&d.text[start_byte..], end_line - start_line) };
+        let end_byte = if end_line >= last {
+            d.text.len()
+        } else {
+            start_byte + line_start(&d.text[start_byte..], end_line - start_line)
+        };
         let text = d.text[start_byte..end_byte].to_string();
         Win {
             doc_id: d.id.clone(),
@@ -105,8 +113,15 @@ impl Win {
 
     /// The editor changed `text`: put it back into the document (and into its undo history).
     pub fn commit(&mut self, d: &mut Doc, time: f64) {
-        record_edit(d, self.start_byte, &d.text[self.start_byte..self.end_byte].to_string(), &self.text, time);
-        d.text.replace_range(self.start_byte..self.end_byte, &self.text);
+        record_edit(
+            d,
+            self.start_byte,
+            &d.text[self.start_byte..self.end_byte].to_string(),
+            &self.text,
+            time,
+        );
+        d.text
+            .replace_range(self.start_byte..self.end_byte, &self.text);
         let new_nl = self.text.bytes().filter(|b| *b == b'\n').count();
         let old_nl = self.end_line - self.start_line;
         self.total_lines = self.total_lines + new_nl - old_nl;
@@ -136,7 +151,13 @@ impl Win {
             line = d.stats.line;
             col = d.stats.col;
         }
-        crate::doc::Stats { key: (d.generation, c, a), chars: self.start_char + self.chars + self.chars_after, line, col, selected: c.abs_diff(a) }
+        crate::doc::Stats {
+            key: (d.generation, c, a),
+            chars: self.start_char + self.chars + self.chars_after,
+            line,
+            col,
+            selected: c.abs_diff(a),
+        }
     }
 
     /// Text around the cursor for the input method (from the window: cheap).
@@ -148,7 +169,14 @@ impl Win {
 
 /// Line numbers to the left of the text: one per real line (wrapped rows get none);
 /// the cursor's line is brighter. `base_line` = 0-based line of the galley's first row.
-pub fn paint_line_numbers(ui: &egui::Ui, out: &egui::text_edit::TextEditOutput, base_line: usize, gutter: f32, font: &FontId, cursor_line: usize) {
+pub fn paint_line_numbers(
+    ui: &egui::Ui,
+    out: &egui::text_edit::TextEditOutput,
+    base_line: usize,
+    gutter: f32,
+    font: &FontId,
+    cursor_line: usize,
+) {
     let clip = ui.clip_rect();
     let painter = ui.painter();
     let x = out.galley_pos.x - 12.0;
@@ -163,7 +191,13 @@ pub fn paint_line_numbers(ui: &egui::Ui, out: &egui::text_edit::TextEditOutput, 
         }
         if starts_line && y0 + row.row.size.y >= clip.min.y {
             let n = line + 1;
-            painter.text(pos2(x, y0), Align2::RIGHT_TOP, n.to_string(), font.clone(), if n == cursor_line { strong } else { weak });
+            painter.text(
+                pos2(x, y0),
+                Align2::RIGHT_TOP,
+                n.to_string(),
+                font.clone(),
+                if n == cursor_line { strong } else { weak },
+            );
         }
         if row.ends_with_newline {
             line += 1;
@@ -175,7 +209,19 @@ pub fn paint_line_numbers(ui: &egui::Ui, out: &egui::text_edit::TextEditOutput, 
     // thin separator between numbers and text
     let sx = out.galley_pos.x - 6.0;
     let _ = gutter;
-    painter.vline(sx, clip.y_range(), egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color.gamma_multiply(0.6)));
+    painter.vline(
+        sx,
+        clip.y_range(),
+        egui::Stroke::new(
+            1.0,
+            ui.visuals()
+                .widgets
+                .noninteractive
+                .bg_stroke
+                .color
+                .gamma_multiply(0.6),
+        ),
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -201,18 +247,34 @@ fn record_edit(d: &mut Doc, base: usize, old: &str, new: &str, time: f64) {
         p -= 1;
     }
     let max_s = ob.len().min(nb.len()) - p;
-    let mut s = ob.iter().rev().zip(nb.iter().rev()).take(max_s).take_while(|(a, b)| a == b).count();
+    let mut s = ob
+        .iter()
+        .rev()
+        .zip(nb.iter().rev())
+        .take(max_s)
+        .take_while(|(a, b)| a == b)
+        .count();
     while !old.is_char_boundary(ob.len() - s) || !new.is_char_boundary(nb.len() - s) {
         s -= 1;
     }
-    let e = Edit { at: base + p, old: old[p..ob.len() - s].to_string(), new: new[p..nb.len() - s].to_string(), cursor_before: d.cursor, time };
+    let e = Edit {
+        at: base + p,
+        old: old[p..ob.len() - s].to_string(),
+        new: new[p..nb.len() - s].to_string(),
+        cursor_before: d.cursor,
+        time,
+    };
     if e.old.is_empty() && e.new.is_empty() {
         return;
     }
     d.redo.clear();
     // typing: one undo step per word-ish burst, like other editors
     if let Some(last) = d.undo.last_mut() {
-        let typing = e.old.is_empty() && last.old.is_empty() && last.at + last.new.len() == e.at && !e.new.contains('\n') && !last.new.ends_with(' ');
+        let typing = e.old.is_empty()
+            && last.old.is_empty()
+            && last.at + last.new.len() == e.at
+            && !e.new.contains('\n')
+            && !last.new.ends_with(' ');
         if typing && time - last.time < 1.0 {
             last.new.push_str(&e.new);
             last.time = time;
@@ -237,6 +299,10 @@ pub fn undo(d: &mut Doc, redo: bool) -> Option<(usize, usize)> {
         e.cursor_before
     };
     d.edited();
-    if redo { d.undo.push(e) } else { d.redo.push(e) }
+    if redo {
+        d.undo.push(e)
+    } else {
+        d.redo.push(e)
+    }
     Some(cursor)
 }

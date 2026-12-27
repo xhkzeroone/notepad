@@ -30,7 +30,12 @@ pub enum Encoding {
 }
 
 impl Encoding {
-    pub const ALL: [Encoding; 4] = [Encoding::Utf8, Encoding::Utf8Bom, Encoding::Utf16Le, Encoding::Utf16Be];
+    pub const ALL: [Encoding; 4] = [
+        Encoding::Utf8,
+        Encoding::Utf8Bom,
+        Encoding::Utf16Le,
+        Encoding::Utf16Be,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Encoding::Utf8 => "UTF-8",
@@ -50,7 +55,10 @@ pub struct Decoded {
 
 pub fn decode(bytes: &[u8]) -> Decoded {
     let (text, encoding) = if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        (String::from_utf8_lossy(rest).into_owned(), Encoding::Utf8Bom)
+        (
+            String::from_utf8_lossy(rest).into_owned(),
+            Encoding::Utf8Bom,
+        )
     } else if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         (utf16(rest, u16::from_le_bytes), Encoding::Utf16Le)
     } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
@@ -62,8 +70,16 @@ pub fn decode(bytes: &[u8]) -> Decoded {
         Some(i) if i > 0 && text.as_bytes()[i - 1] == b'\r' => Eol::Crlf,
         _ => Eol::Lf,
     };
-    let text = if text.contains('\r') { text.replace("\r\n", "\n") } else { text };
-    Decoded { text, encoding, eol }
+    let text = if text.contains('\r') {
+        text.replace("\r\n", "\n")
+    } else {
+        text
+    };
+    Decoded {
+        text,
+        encoding,
+        eol,
+    }
 }
 
 fn utf16(b: &[u8], f: fn([u8; 2]) -> u16) -> String {
@@ -79,8 +95,14 @@ pub fn encode(text: &str, encoding: Encoding, eol: Eol) -> Vec<u8> {
     match encoding {
         Encoding::Utf8 => text.as_bytes().to_vec(),
         Encoding::Utf8Bom => [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat(),
-        Encoding::Utf16Le => [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect(),
-        Encoding::Utf16Be => [0xFE, 0xFF].into_iter().chain(text.encode_utf16().flat_map(u16::to_be_bytes)).collect(),
+        Encoding::Utf16Le => [0xFF, 0xFE]
+            .into_iter()
+            .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect(),
+        Encoding::Utf16Be => [0xFE, 0xFF]
+            .into_iter()
+            .chain(text.encode_utf16().flat_map(u16::to_be_bytes))
+            .collect(),
     }
 }
 
@@ -88,7 +110,10 @@ pub fn encode(text: &str, encoding: Encoding, eol: Eol) -> Vec<u8> {
 pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     let res = (|| {
         let mut f = std::fs::File::create(&tmp)?;
@@ -158,8 +183,16 @@ pub struct Doc {
 pub fn new_id() -> String {
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    format!("{:x}{:05x}{:x}{:x}", t.as_secs(), t.subsec_micros(), std::process::id(), N.fetch_add(1, Ordering::Relaxed))
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!(
+        "{:x}{:05x}{:x}{:x}",
+        t.as_secs(),
+        t.subsec_micros(),
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 impl Doc {
@@ -202,7 +235,10 @@ impl Doc {
 
     pub fn title(&self) -> String {
         match &self.path {
-            Some(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string()),
+            Some(p) => p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| p.display().to_string()),
             None if self.untitled > 1 => format!("{} {}", tr!("doc.untitled"), self.untitled),
             None => tr!("doc.untitled"),
         }
@@ -251,11 +287,21 @@ impl Doc {
                 col += 1;
             }
         }
-        self.stats = Stats { key, chars: self.stats.chars, line, col, selected: hi - lo };
+        self.stats = Stats {
+            key,
+            chars: self.stats.chars,
+            line,
+            col,
+            selected: hi - lo,
+        };
     }
 
     pub fn stats_chars(&self) -> usize {
-        if self.chars_gen == Some(self.generation) { self.stats.chars } else { self.text.chars().count() }
+        if self.chars_gen == Some(self.generation) {
+            self.stats.chars
+        } else {
+            self.text.chars().count()
+        }
     }
 
     pub fn line_count(&self) -> usize {

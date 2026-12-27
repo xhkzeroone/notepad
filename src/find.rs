@@ -28,7 +28,9 @@ pub fn next(hay: &str, needle: &str, from: usize, case: bool) -> Option<Range<us
         return None;
     }
     if case {
-        return hay[from..].find(needle).map(|i| from + i..from + i + needle.len());
+        return hay[from..]
+            .find(needle)
+            .map(|i| from + i..from + i + needle.len());
     }
     let first = needle.chars().next()?;
     for (i, c) in hay[from..].char_indices() {
@@ -64,11 +66,30 @@ pub fn prev(hay: &str, needle: &str, before: usize, case: bool) -> Option<Range<
 }
 
 /// Search forward or backward from the selection, optionally wrapping around.
-pub fn find(hay: &str, needle: &str, sel: Range<usize>, forward: bool, case: bool, wrap: bool) -> Option<Range<usize>> {
+pub fn find(
+    hay: &str,
+    needle: &str,
+    sel: Range<usize>,
+    forward: bool,
+    case: bool,
+    wrap: bool,
+) -> Option<Range<usize>> {
     if forward {
-        next(hay, needle, sel.end, case).or_else(|| if wrap { next(hay, needle, 0, case) } else { None })
+        next(hay, needle, sel.end, case).or_else(|| {
+            if wrap {
+                next(hay, needle, 0, case)
+            } else {
+                None
+            }
+        })
     } else {
-        prev(hay, needle, sel.start, case).or_else(|| if wrap { prev(hay, needle, hay.len(), case) } else { None })
+        prev(hay, needle, sel.start, case).or_else(|| {
+            if wrap {
+                prev(hay, needle, hay.len(), case)
+            } else {
+                None
+            }
+        })
     }
 }
 
@@ -89,5 +110,7 @@ pub fn replace_all(hay: &str, needle: &str, with: &str, case: bool) -> (String, 
 
 /// Does the selection hold exactly one match?
 pub fn is_match(hay: &str, sel: Range<usize>, needle: &str, case: bool) -> bool {
-    !needle.is_empty() && hay.get(sel.clone()).is_some() && match_at(hay, sel.start, needle, case) == Some(sel.end - sel.start)
+    !needle.is_empty()
+        && hay.get(sel.clone()).is_some()
+        && match_at(hay, sel.start, needle, case) == Some(sel.end - sel.start)
 }

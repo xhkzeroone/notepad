@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{Receiver, channel};
 
 pub enum Kind {
     Open,
@@ -27,7 +27,8 @@ impl Pending {
 }
 
 fn has(cmd: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file()))
 }
 
 const FILTER_KDE: &str = "*.txt|Text documents (*.txt)\n*|All files";
@@ -45,12 +46,17 @@ pub fn spawn(ctx: &egui::Context, kind: Kind, start: &Path, title: &str) -> Pend
             if save {
                 c.arg("--getsavefilename").arg(&start).arg(FILTER_KDE);
             } else {
-                c.args(["--multiple", "--separate-output", "--getopenfilename"]).arg(&start).arg(FILTER_KDE);
+                c.args(["--multiple", "--separate-output", "--getopenfilename"])
+                    .arg(&start)
+                    .arg(FILTER_KDE);
             }
             c.output()
         } else {
             let mut c = Command::new("zenity");
-            c.args(["--file-selection", "--title"]).arg(&title).arg("--filename").arg(&start);
+            c.args(["--file-selection", "--title"])
+                .arg(&title)
+                .arg("--filename")
+                .arg(&start);
             if save {
                 c.args(["--save", "--confirm-overwrite"]);
             } else {
@@ -59,7 +65,11 @@ pub fn spawn(ctx: &egui::Context, kind: Kind, start: &Path, title: &str) -> Pend
             c.output()
         };
         let paths = match out {
-            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect(),
+            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(PathBuf::from)
+                .collect(),
             _ => vec![],
         };
         let _ = tx.send(paths);

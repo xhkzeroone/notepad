@@ -55,13 +55,30 @@ pub struct MenuState {
 
 /// One entry of the File / Edit / View menus.
 pub enum Entry {
-    Item { label: String, action: Action, keys: &'static [&'static str], enabled: bool, icon: &'static str, check: Option<bool> },
-    Sub { label: String, children: Vec<Entry> },
+    Item {
+        label: String,
+        action: Action,
+        keys: &'static [&'static str],
+        enabled: bool,
+        icon: &'static str,
+        check: Option<bool>,
+    },
+    Sub {
+        label: String,
+        children: Vec<Entry>,
+    },
     Sep,
 }
 
 fn item(label: String, action: Action, keys: &'static [&'static str], icon: &'static str) -> Entry {
-    Entry::Item { label, action, keys, enabled: true, icon, check: None }
+    Entry::Item {
+        label,
+        action,
+        keys,
+        enabled: true,
+        icon,
+        check: None,
+    }
 }
 
 impl Entry {
@@ -96,16 +113,47 @@ pub fn build(st: &MenuState) -> Vec<(String, Vec<Entry>)> {
     let sel = st.has_selection;
     let file = vec![
         item(tr!("act.new_tab"), NewTab, &["Control", "n"], "tab-new"),
-        item(tr!("act.new_window"), NewWindow, &["Control", "Shift", "n"], "window-new"),
+        item(
+            tr!("act.new_window"),
+            NewWindow,
+            &["Control", "Shift", "n"],
+            "window-new",
+        ),
         item(tr!("act.open"), Open, &["Control", "o"], "document-open"),
-        item(tr!("act.reopen_closed"), ReopenClosed, &["Control", "Shift", "t"], "tab-duplicate").enabled(st.can_reopen),
+        item(
+            tr!("act.reopen_closed"),
+            ReopenClosed,
+            &["Control", "Shift", "t"],
+            "tab-duplicate",
+        )
+        .enabled(st.can_reopen),
         Entry::Sep,
         item(tr!("act.save"), Save, &["Control", "s"], "document-save"),
-        item(tr!("act.save_as"), SaveAs, &["Control", "Shift", "s"], "document-save-as"),
-        item(tr!("act.save_all"), SaveAll, &["Control", "Alt", "s"], "document-save-all"),
+        item(
+            tr!("act.save_as"),
+            SaveAs,
+            &["Control", "Shift", "s"],
+            "document-save-as",
+        ),
+        item(
+            tr!("act.save_all"),
+            SaveAll,
+            &["Control", "Alt", "s"],
+            "document-save-all",
+        ),
         Entry::Sep,
-        item(tr!("act.close_tab"), CloseTab, &["Control", "w"], "tab-close"),
-        item(tr!("act.close_window"), CloseWindow, &["Control", "Shift", "w"], "window-close"),
+        item(
+            tr!("act.close_tab"),
+            CloseTab,
+            &["Control", "w"],
+            "tab-close",
+        ),
+        item(
+            tr!("act.close_window"),
+            CloseWindow,
+            &["Control", "Shift", "w"],
+            "window-close",
+        ),
     ];
     let edit = vec![
         item(tr!("act.undo"), Undo, &["Control", "z"], "edit-undo"),
@@ -118,21 +166,44 @@ pub fn build(st: &MenuState) -> Vec<(String, Vec<Entry>)> {
         Entry::Sep,
         item(tr!("act.find"), Find, &["Control", "f"], "edit-find"),
         item(tr!("act.find_next"), FindNext, &["F3"], "go-down-search"),
-        item(tr!("act.find_prev"), FindPrev, &["Shift", "F3"], "go-up-search"),
-        item(tr!("act.replace"), Replace, &["Control", "h"], "edit-find-replace"),
+        item(
+            tr!("act.find_prev"),
+            FindPrev,
+            &["Shift", "F3"],
+            "go-up-search",
+        ),
+        item(
+            tr!("act.replace"),
+            Replace,
+            &["Control", "h"],
+            "edit-find-replace",
+        ),
         item(tr!("act.goto"), GoTo, &["Control", "g"], "go-jump"),
         Entry::Sep,
-        item(tr!("act.select_all"), SelectAll, &["Control", "a"], "edit-select-all"),
+        item(
+            tr!("act.select_all"),
+            SelectAll,
+            &["Control", "a"],
+            "edit-select-all",
+        ),
         item(tr!("act.time_date"), TimeDate, &["F5"], "view-calendar-day"),
         Entry::Sep,
         item(tr!("act.font"), Font, &[], "preferences-desktop-font"),
     ];
-    let eol: Vec<Entry> = [Eol::Lf, Eol::Crlf].iter().map(|e| item(e.label().into(), SetEol(*e), &[], "").checked(st.eol == *e)).collect();
-    let enc: Vec<Entry> = Encoding::ALL.iter().map(|e| item(e.label().into(), SetEncoding(*e), &[], "").checked(st.encoding == *e)).collect();
+    let eol: Vec<Entry> = [Eol::Lf, Eol::Crlf]
+        .iter()
+        .map(|e| item(e.label().into(), SetEol(*e), &[], "").checked(st.eol == *e))
+        .collect();
+    let enc: Vec<Entry> = Encoding::ALL
+        .iter()
+        .map(|e| item(e.label().into(), SetEncoding(*e), &[], "").checked(st.encoding == *e))
+        .collect();
     let langs: Vec<Entry> = w11ui::i18n::LANGUAGES
         .iter()
         .enumerate()
-        .map(|(i, (code, name))| item((*name).into(), SetLanguage(i), &[], "").checked(st.lang == *code))
+        .map(|(i, (code, name))| {
+            item((*name).into(), SetLanguage(i), &[], "").checked(st.lang == *code)
+        })
         .collect();
     let view = vec![
         Entry::Sub {
@@ -140,19 +211,37 @@ pub fn build(st: &MenuState) -> Vec<(String, Vec<Entry>)> {
             children: vec![
                 item(tr!("act.zoom_in"), ZoomIn, &["Control", "="], "zoom-in"),
                 item(tr!("act.zoom_out"), ZoomOut, &["Control", "-"], "zoom-out"),
-                item(tr!("act.zoom_reset"), ZoomReset, &["Control", "0"], "zoom-original"),
+                item(
+                    tr!("act.zoom_reset"),
+                    ZoomReset,
+                    &["Control", "0"],
+                    "zoom-original",
+                ),
             ],
         },
         item(tr!("act.status_bar"), ToggleStatusBar, &[], "").checked(st.status_bar),
         item(tr!("act.word_wrap"), ToggleWordWrap, &[], "").checked(st.word_wrap),
         item(tr!("act.line_numbers"), ToggleLineNumbers, &[], "").checked(st.line_numbers),
         Entry::Sep,
-        Entry::Sub { label: tr!("act.line_endings"), children: eol },
-        Entry::Sub { label: tr!("act.encoding"), children: enc },
+        Entry::Sub {
+            label: tr!("act.line_endings"),
+            children: eol,
+        },
+        Entry::Sub {
+            label: tr!("act.encoding"),
+            children: enc,
+        },
         Entry::Sep,
-        Entry::Sub { label: tr!("menu.language"), children: langs },
+        Entry::Sub {
+            label: tr!("menu.language"),
+            children: langs,
+        },
     ];
-    vec![(tr!("menu.file"), file), (tr!("menu.edit"), edit), (tr!("menu.view"), view)]
+    vec![
+        (tr!("menu.file"), file),
+        (tr!("menu.edit"), edit),
+        (tr!("menu.view"), view),
+    ]
 }
 
 /// Same menus for the Plasma global menu.
@@ -160,8 +249,17 @@ pub fn global(menus: &[(String, Vec<Entry>)]) -> Vec<M<Action>> {
     fn conv(e: &Entry) -> M<Action> {
         match e {
             Entry::Sep => M::separator(),
-            Entry::Sub { label, children } => M::submenu(label.clone(), children.iter().map(conv).collect()),
-            Entry::Item { label, action, keys, enabled, icon, check } => {
+            Entry::Sub { label, children } => {
+                M::submenu(label.clone(), children.iter().map(conv).collect())
+            }
+            Entry::Item {
+                label,
+                action,
+                keys,
+                enabled,
+                icon,
+                check,
+            } => {
                 let mut m = M::action(label.clone(), *action).enabled(*enabled);
                 if !keys.is_empty() {
                     m = m.shortcut(keys);
@@ -176,5 +274,8 @@ pub fn global(menus: &[(String, Vec<Entry>)]) -> Vec<M<Action>> {
             }
         }
     }
-    menus.iter().map(|(l, items)| M::submenu(l.clone(), items.iter().map(conv).collect())).collect()
+    menus
+        .iter()
+        .map(|(l, items)| M::submenu(l.clone(), items.iter().map(conv).collect()))
+        .collect()
 }

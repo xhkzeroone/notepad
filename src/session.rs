@@ -19,12 +19,12 @@ use std::collections::HashSet;
 use std::fs;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use serde::{Deserialize, Serialize};
 
-use crate::doc::{write_atomic, Doc, Encoding, Eol};
+use crate::doc::{Doc, Encoding, Eol, write_atomic};
 
 /// How many closed tabs are kept for "Reopen closed tab".
 pub const MAX_CLOSED: usize = 25;
@@ -79,7 +79,11 @@ pub fn record(d: &Doc) -> TabRec {
         encoding: d.encoding,
         eol: d.eol,
         untitled: d.untitled,
-        backup: if needs_content(d) { d.backup.clone() } else { None },
+        backup: if needs_content(d) {
+            d.backup.clone()
+        } else {
+            None
+        },
         disk_mtime: d.disk_mtime,
         scroll: d.scroll,
     }
@@ -88,7 +92,11 @@ pub fn record(d: &Doc) -> TabRec {
 /// Rebuild a tab from its record. `None` if there is nothing left to show.
 pub fn restore(dir: &Path, r: &TabRec) -> Option<Doc> {
     let file = r.backup.clone().unwrap_or_else(|| format!("{}.txt", r.id));
-    let content = if r.has_content { fs::read_to_string(dir.join(file)).ok() } else { None };
+    let content = if r.has_content {
+        fs::read_to_string(dir.join(file)).ok()
+    } else {
+        None
+    };
     let mut d = match (&content, &r.path) {
         (Some(text), _) => {
             let mut d = Doc::empty(r.untitled);
@@ -137,7 +145,12 @@ pub struct Lock {
 
 impl Lock {
     fn try_take(path: &Path) -> Option<Lock> {
-        let file = fs::OpenOptions::new().create(true).truncate(false).write(true).open(path).ok()?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .ok()?;
         // SAFETY: plain flock on an fd we own.
         let r = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         (r == 0).then_some(Lock { file })
@@ -194,17 +207,31 @@ impl Session {
     pub fn start(adopt: Adopt) -> std::io::Result<(Session, Restored)> {
         let base = base_dir();
         fs::create_dir_all(&base)?;
-        let mut restored = Restored { tabs: vec![], closed: vec![], active: 0 };
+        let mut restored = Restored {
+            tabs: vec![],
+            closed: vec![],
+            active: 0,
+        };
         let mut adopted = vec![];
         let dirs: Vec<PathBuf> = match adopt {
             Adopt::None => vec![],
             // only a folder of ours, never some path given on the command line
-            Adopt::Only(dir) => vec![dir].into_iter().filter(|d| d.parent() == Some(base.as_path())).collect(),
+            Adopt::Only(dir) => vec![dir]
+                .into_iter()
+                .filter(|d| d.parent() == Some(base.as_path()))
+                .collect(),
             Adopt::All => {
                 let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&base)?
                     .flatten()
                     .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                    .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path()))
+                    .map(|e| {
+                        (
+                            e.metadata()
+                                .and_then(|m| m.modified())
+                                .unwrap_or(std::time::UNIX_EPOCH),
+                            e.path(),
+                        )
+                    })
                     .collect();
                 // oldest first, so the most recently closed window ends up last (and active)
                 dirs.sort();
@@ -213,12 +240,19 @@ impl Session {
         };
         {
             for dir in dirs {
-                let Some(lock) = Lock::try_take(&dir.join("lock")) else { continue };
-                let file: SessionFile = match fs::read(dir.join("session.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+                let Some(lock) = Lock::try_take(&dir.join("lock")) else {
+                    continue;
+                };
+                let file: SessionFile = match fs::read(dir.join("session.json"))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice(&b).ok())
+                {
                     Some(f) => f,
                     None => {
                         // no session.json: keep the folder if it still has text in it
-                        let has_text = fs::read_dir(&dir).map(|r| r.flatten().any(|e| e.file_name() != "lock")).unwrap_or(false);
+                        let has_text = fs::read_dir(&dir)
+                            .map(|r| r.flatten().any(|e| e.file_name() != "lock"))
+                            .unwrap_or(false);
                         if !has_text {
                             adopted.push((dir, lock));
                         }
@@ -236,15 +270,21 @@ impl Session {
                         kept += 1;
                     }
                 }
-                restored.closed.extend(file.closed.iter().filter_map(|r| restore(&dir, r)));
+                restored
+                    .closed
+                    .extend(file.closed.iter().filter_map(|r| restore(&dir, r)));
                 adopted.push((dir, lock));
             }
         }
         // same file open in two windows: keep one tab
         let mut seen = HashSet::new();
         let active_id = restored.tabs.get(restored.active).map(|d| d.id.clone());
-        restored.tabs.retain(|d| d.modified || d.path.as_ref().is_none_or(|p| seen.insert(p.clone())));
-        restored.active = active_id.and_then(|id| restored.tabs.iter().position(|d| d.id == id)).unwrap_or(0);
+        restored
+            .tabs
+            .retain(|d| d.modified || d.path.as_ref().is_none_or(|p| seen.insert(p.clone())));
+        restored.active = active_id
+            .and_then(|id| restored.tabs.iter().position(|d| d.id == id))
+            .unwrap_or(0);
         let n = restored.closed.len();
         if n > MAX_CLOSED {
             restored.closed.drain(..n - MAX_CLOSED);
@@ -252,11 +292,21 @@ impl Session {
 
         let dir = base.join(crate::doc::new_id());
         fs::create_dir_all(&dir)?;
-        let lock = Lock::try_take(&dir.join("lock")).ok_or_else(|| std::io::Error::other("cannot lock session"))?;
+        let lock = Lock::try_take(&dir.join("lock"))
+            .ok_or_else(|| std::io::Error::other("cannot lock session"))?;
         let (tx, rx) = channel();
         let wdir = dir;
-        std::thread::Builder::new().name("session-writer".into()).spawn(move || writer(wdir, rx))?;
-        Ok((Session { tx, _lock: lock, adopted }, restored))
+        std::thread::Builder::new()
+            .name("session-writer".into())
+            .spawn(move || writer(wdir, rx))?;
+        Ok((
+            Session {
+                tx,
+                _lock: lock,
+                adopted,
+            },
+            restored,
+        ))
     }
 
     /// A tab torn off into a new window: write it as a session folder of its own (not locked,
@@ -286,8 +336,11 @@ impl Session {
         if dir.parent() != Some(base_dir().as_path()) {
             return vec![];
         }
-        let file: Option<SessionFile> = fs::read(dir.join("session.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        file.map(|f| f.tabs.iter().filter_map(|r| restore(dir, r)).collect()).unwrap_or_default()
+        let file: Option<SessionFile> = fs::read(dir.join("session.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        file.map(|f| f.tabs.iter().filter_map(|r| restore(dir, r)).collect())
+            .unwrap_or_default()
     }
 
     pub fn save(&mut self, snap: Snapshot) {
@@ -364,7 +417,11 @@ fn write_snapshot(dir: &Path, s: &Snapshot) -> std::io::Result<()> {
 
 /// Notepad++-style backup name: `name.ext@yyyy-mm-dd_hhmmss`, unique among `taken`.
 fn backup_name(d: &Doc, taken: &HashSet<String>) -> String {
-    let title: String = d.title().chars().map(|c| if c == '/' || c == '\0' { '_' } else { c }).collect();
+    let title: String = d
+        .title()
+        .chars()
+        .map(|c| if c == '/' || c == '\0' { '_' } else { c })
+        .collect();
     let base = format!("{title}@{}", chrono::Local::now().format("%Y-%m-%d_%H%M%S"));
     let mut name = base.clone();
     let mut n = 2;
@@ -407,9 +464,17 @@ pub fn snapshot(tabs: &mut [Doc], closed: &mut [Doc], active: usize) -> Snapshot
         version: 2,
         active,
         tabs: tabs.iter().map(record).collect(),
-        closed: closed.iter().filter(|d| needs_content(d) || d.path.is_some()).map(record).collect(),
+        closed: closed
+            .iter()
+            .filter(|d| needs_content(d) || d.path.is_some())
+            .map(record)
+            .collect(),
     };
-    Snapshot { json: serde_json::to_string_pretty(&file).unwrap_or_default(), writes, keep }
+    Snapshot {
+        json: serde_json::to_string_pretty(&file).unwrap_or_default(),
+        writes,
+        keep,
+    }
 }
 
 /// Remove a folder made by [`Session::export`] / [`Session::hand_off`].
