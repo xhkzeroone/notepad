@@ -1316,73 +1316,60 @@ impl App {
         let st = d.stats.clone();
         let (eol, enc) = (d.eol, d.encoding);
         let zoom = self.settings.zoom;
-        egui::Panel::bottom("status")
-            .exact_size(w11ui::tokens::STATUSBAR_H)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(w11ui::style::title_fill(ui.visuals()))
-                    .inner_margin(w11ui::tokens::margin_status()),
-            )
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    // groups 12 apart with a 1 × 16 line between them
-                    ui.spacing_mut().item_spacing.x = w11ui::tokens::SPACE_12;
-                    // plain text items, like Windows Notepad (hover still highlights)
-                    let w = &mut ui.visuals_mut().widgets;
-                    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
-                    w.inactive.bg_stroke = egui::Stroke::NONE;
-                    let small = |s: String| RichText::new(s).size(w11ui::tokens::TEXT_SMALL);
-                    ui.label(small(tr!(
-                        "status.ln_col",
-                        l = group(st.line),
-                        c = group(st.col)
-                    )));
-                    w11ui::tokens::vsep(ui);
-                    let chars = if st.selected > 0 {
-                        tr!(
-                            "status.selected",
-                            s = group(st.selected),
-                            n = group(st.chars)
-                        )
-                    } else {
-                        tr!("status.chars", n = group(st.chars))
-                    };
-                    ui.label(small(chars));
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        ui.menu_button(small(enc.label().to_string()), |ui| {
-                            ctxmenu::begin(ui);
-                            for e in Encoding::ALL {
-                                if ctxmenu::check(ui, e == enc, e.label()).clicked() {
-                                    out.push(Action::SetEncoding(e));
-                                    ui.close();
-                                }
-                            }
-                        });
-                        w11ui::tokens::vsep(ui);
-                        ui.menu_button(small(eol.label().to_string()), |ui| {
-                            ctxmenu::begin(ui);
-                            for e in [Eol::Lf, Eol::Crlf] {
-                                if ctxmenu::check(ui, e == eol, e.label()).clicked() {
-                                    out.push(Action::SetEol(e));
-                                    ui.close();
-                                }
-                            }
-                        });
-                        w11ui::tokens::vsep(ui);
-                        if ui
-                            .add(
-                                egui::Label::new(small(format!("{zoom}%")))
-                                    .sense(egui::Sense::click()),
-                            )
-                            .on_hover_text(tr!("act.zoom_reset"))
-                            .clicked()
-                        {
-                            out.push(Action::ZoomReset);
+        w11ui::chrome::status_bar(ui, "status", |ui| {
+            // groups 12 apart with a 1 × 16 line between them
+            ui.spacing_mut().item_spacing.x = w11ui::tokens::SPACE_12;
+            // plain text items, like Windows Notepad (hover still highlights)
+            let w = &mut ui.visuals_mut().widgets;
+            w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            w.inactive.bg_stroke = egui::Stroke::NONE;
+            let small = |s: String| RichText::new(s).size(w11ui::tokens::TEXT_SMALL);
+            ui.label(small(tr!(
+                "status.ln_col",
+                l = group(st.line),
+                c = group(st.col)
+            )));
+            w11ui::tokens::vsep(ui);
+            let chars = if st.selected > 0 {
+                tr!(
+                    "status.selected",
+                    s = group(st.selected),
+                    n = group(st.chars)
+                )
+            } else {
+                tr!("status.chars", n = group(st.chars))
+            };
+            ui.label(small(chars));
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.menu_button(small(enc.label().to_string()), |ui| {
+                    ctxmenu::begin(ui);
+                    for e in Encoding::ALL {
+                        if ctxmenu::check(ui, e == enc, e.label()).clicked() {
+                            out.push(Action::SetEncoding(e));
+                            ui.close();
                         }
-                    });
+                    }
                 });
+                w11ui::tokens::vsep(ui);
+                ui.menu_button(small(eol.label().to_string()), |ui| {
+                    ctxmenu::begin(ui);
+                    for e in [Eol::Lf, Eol::Crlf] {
+                        if ctxmenu::check(ui, e == eol, e.label()).clicked() {
+                            out.push(Action::SetEol(e));
+                            ui.close();
+                        }
+                    }
+                });
+                w11ui::tokens::vsep(ui);
+                if ui
+                    .add(egui::Label::new(small(format!("{zoom}%"))).sense(egui::Sense::click()))
+                    .on_hover_text(tr!("act.zoom_reset"))
+                    .clicked()
+                {
+                    out.push(Action::ZoomReset);
+                }
             });
+        });
     }
 
     fn conflict_banner(&mut self, ui: &mut Ui) {
