@@ -364,10 +364,7 @@ impl App {
                 if got.is_empty() {
                     return;
                 }
-                // one empty untouched tab is replaced, like opening a file
-                if self.docs.len() == 1 && self.docs[0].is_pristine() {
-                    self.docs.clear();
-                }
+                // a dropped tab is always added as a tab of its own (an empty tab here stays)
                 let mut at = at.min(self.docs.len());
                 let first = at;
                 for d in got {
