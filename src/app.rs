@@ -1107,10 +1107,11 @@ impl eframe::App for App {
             .frame(
                 egui::Frame::new()
                     .fill(ui.visuals().panel_fill)
+                    // pane inset 12 (the scrollbar keeps the right edge)
                     .inner_margin(egui::Margin {
-                        left: 14,
+                        left: w11ui::tokens::INSET_PANE,
                         right: 2,
-                        top: 8,
+                        top: w11ui::tokens::INSET_PANE,
                         bottom: 0,
                     }),
             )
@@ -1282,12 +1283,8 @@ impl App {
             .frame(
                 egui::Frame::new()
                     .fill(ui.visuals().panel_fill)
-                    .inner_margin(egui::Margin {
-                        left: 6,
-                        right: 6,
-                        top: 2,
-                        bottom: 2,
-                    }),
+                    // no sidebar: 12 at both ends, like the pane below
+                    .inner_margin(w11ui::tokens::margin_bar_single()),
             )
             .show_separator_line(true)
             .show(ui, |ui| {
@@ -1320,25 +1317,28 @@ impl App {
         let (eol, enc) = (d.eol, d.encoding);
         let zoom = self.settings.zoom;
         egui::Panel::bottom("status")
+            .exact_size(w11ui::tokens::STATUSBAR_H)
+            .resizable(false)
             .frame(
                 egui::Frame::new()
                     .fill(w11ui::style::title_fill(ui.visuals()))
-                    .inner_margin(egui::Margin::symmetric(12, 3)),
+                    .inner_margin(w11ui::tokens::margin_status()),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
+                ui.horizontal_centered(|ui| {
+                    // groups 12 apart with a 1 × 16 line between them
+                    ui.spacing_mut().item_spacing.x = w11ui::tokens::SPACE_12;
                     // plain text items, like Windows Notepad (hover still highlights)
                     let w = &mut ui.visuals_mut().widgets;
                     w.inactive.weak_bg_fill = Color32::TRANSPARENT;
                     w.inactive.bg_stroke = egui::Stroke::NONE;
-                    let small = |s: String| RichText::new(s).size(12.0);
+                    let small = |s: String| RichText::new(s).size(w11ui::tokens::TEXT_SMALL);
                     ui.label(small(tr!(
                         "status.ln_col",
                         l = group(st.line),
                         c = group(st.col)
                     )));
-                    ui.separator();
+                    w11ui::tokens::vsep(ui);
                     let chars = if st.selected > 0 {
                         tr!(
                             "status.selected",
@@ -1359,7 +1359,7 @@ impl App {
                                 }
                             }
                         });
-                        ui.separator();
+                        w11ui::tokens::vsep(ui);
                         ui.menu_button(small(eol.label().to_string()), |ui| {
                             ctxmenu::begin(ui);
                             for e in [Eol::Lf, Eol::Crlf] {
@@ -1369,7 +1369,7 @@ impl App {
                                 }
                             }
                         });
-                        ui.separator();
+                        w11ui::tokens::vsep(ui);
                         if ui
                             .add(
                                 egui::Label::new(small(format!("{zoom}%")))
@@ -1391,21 +1391,25 @@ impl App {
             return;
         }
         let mut choice = None;
-        egui::Frame::new()
-            .fill(ui.visuals().warn_fg_color.gamma_multiply(0.18))
-            .corner_radius(6)
-            .inner_margin(egui::Margin::symmetric(10, 6))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(tr!("conflict.text", name = d.title()));
-                    if ui.button(tr!("conflict.reload")).clicked() {
-                        choice = Some(true);
-                    }
-                    if ui.button(tr!("conflict.keep")).clicked() {
-                        choice = Some(false);
-                    }
-                });
+        // InfoBar (warning) inside the content: rounded
+        let warn = w11ui::tokens::colors(ui.visuals()).warning;
+        w11ui::tokens::infobar_frame(ui.visuals(), warn, true).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr!("conflict.text", name = d.title()));
+                if ui
+                    .add(w11ui::button::standard(tr!("conflict.reload")))
+                    .clicked()
+                {
+                    choice = Some(true);
+                }
+                if ui
+                    .add(w11ui::button::standard(tr!("conflict.keep")))
+                    .clicked()
+                {
+                    choice = Some(false);
+                }
             });
+        });
         ui.add_space(6.0);
         match choice {
             Some(true) => {
@@ -1769,7 +1773,7 @@ impl App {
             .fixed_pos(pos)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style())
-                    .inner_margin(8)
+                    .inner_margin(w11ui::tokens::INSET_FLYOUT)
                     .show(ui, |ui| {
                         ui.set_width(w);
                         ui.horizontal(|ui| {
@@ -1786,9 +1790,12 @@ impl App {
                             let q = ui.add(
                                 TextEdit::singleline(&mut fb.query)
                                     .hint_text(tr!("find.find"))
-                                    .desired_width(w - 150.0)
+                                    // toggle 32 + 8, then 8 + four icon buttons 32 apart by 2
+                                    .desired_width(w - 40.0 - 8.0 - 4.0 * 32.0 - 3.0 * 2.0)
                                     .id(Id::unique("find_query")),
                             );
+                            // the field's own spacing (8) comes after it; icon buttons are 2 apart
+                            ui.spacing_mut().item_spacing.x = w11ui::tokens::SPACE_2;
                             if fb.focus_query {
                                 q.request_focus();
                                 fb.focus_query = false;
@@ -1804,10 +1811,11 @@ impl App {
                                 });
                                 fb.focus_query = true;
                             }
-                            if ui.button("↑").on_hover_text(tr!("act.find_prev")).clicked() {
+                            if icons::button(ui, Icon::Up, &tr!("act.find_prev"), false).clicked() {
                                 act.push(Action::FindPrev);
                             }
-                            if ui.button("↓").on_hover_text(tr!("act.find_next")).clicked() {
+                            if icons::button(ui, Icon::Down, &tr!("act.find_next"), false).clicked()
+                            {
                                 act.push(Action::FindNext);
                             }
                             let opt = icons::button(ui, Icon::More, &tr!("find.options"), false);
@@ -1830,27 +1838,41 @@ impl App {
                         });
                         if fb.replace {
                             ui.horizontal(|ui| {
-                                ui.add_space(30.0);
-                                ui.add(
-                                    TextEdit::singleline(&mut fb.with)
-                                        .hint_text(tr!("find.replace_with"))
-                                        .desired_width(w - 230.0),
+                                // under the query field: the toggle button (32) and the gap
+                                ui.add_space(
+                                    w11ui::tokens::ICON_BUTTON_W + ui.spacing().item_spacing.x,
                                 );
-                                if ui.button(tr!("find.replace_one")).clicked() {
-                                    replace_one = true;
-                                }
-                                if ui.button(tr!("find.replace_all")).clicked() {
-                                    replace_all = true;
-                                }
+                                // the buttons end on the same right edge as the row above
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add(w11ui::button::standard(tr!("find.replace_all")))
+                                        .clicked()
+                                    {
+                                        replace_all = true;
+                                    }
+                                    if ui
+                                        .add(w11ui::button::standard(tr!("find.replace_one")))
+                                        .clicked()
+                                    {
+                                        replace_one = true;
+                                    }
+                                    ui.add(
+                                        TextEdit::singleline(&mut fb.with)
+                                            .hint_text(tr!("find.replace_with"))
+                                            .desired_width(ui.available_width()),
+                                    );
+                                });
                             });
                         }
                         if fb.not_found || fb.message.is_some() {
                             let msg = fb.message.clone().unwrap_or_else(|| tr!("find.not_found"));
-                            ui.label(RichText::new(msg).size(12.0).color(if fb.not_found {
-                                Color32::from_rgb(0xE0, 0x60, 0x50)
-                            } else {
-                                ui.visuals().weak_text_color()
-                            }));
+                            ui.label(RichText::new(msg).size(w11ui::tokens::TEXT_SMALL).color(
+                                if fb.not_found {
+                                    w11ui::tokens::colors(ui.visuals()).danger
+                                } else {
+                                    ui.visuals().weak_text_color()
+                                },
+                            ));
                         }
                     });
             });
@@ -1877,36 +1899,45 @@ impl App {
         if let Some(g) = &mut self.goto {
             let mut go = false;
             let mut cancel = false;
-            let m = egui::Modal::new(Id::unique("goto")).show(ctx, |ui| {
-                ui.set_width(300.0);
-                ui.heading(tr!("goto.title"));
-                ui.add_space(6.0);
-                ui.label(tr!("goto.line"));
-                let r = ui.add(TextEdit::singleline(&mut g.text).desired_width(f32::INFINITY));
-                if g.focus {
-                    r.request_focus();
-                    g.focus = false;
-                }
-                if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    go = true;
-                }
-                if g.error {
-                    ui.label(
-                        RichText::new(tr!("goto.beyond"))
-                            .color(Color32::from_rgb(0xE0, 0x60, 0x50))
-                            .size(12.0),
-                    );
-                }
-                ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button(tr!("dlg.cancel")).clicked() {
-                        cancel = true;
+            let open = w11ui::chrome::dialog_window(
+                ctx,
+                "goto",
+                &tr!("goto.title"),
+                [w11ui::tokens::DIALOG_W, 190.0],
+                |ui| {
+                    ui.label(tr!("goto.line"));
+                    let r = ui.add(TextEdit::singleline(&mut g.text).desired_width(f32::INFINITY));
+                    if g.focus {
+                        r.request_focus();
+                        g.focus = false;
                     }
-                    if ui.button(tr!("goto.go")).clicked() {
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                         go = true;
                     }
-                });
-            });
+                    if g.error {
+                        ui.add_space(w11ui::tokens::SPACE_4);
+                        ui.label(
+                            RichText::new(tr!("goto.beyond"))
+                                .color(w11ui::tokens::colors(ui.visuals()).danger)
+                                .size(w11ui::tokens::TEXT_SMALL),
+                        );
+                    }
+                    w11ui::chrome::dialog_buttons(ui, |ui| {
+                        if ui
+                            .add(w11ui::button::standard(tr!("dlg.cancel")).dialog())
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                        if ui
+                            .add(w11ui::button::accent(tr!("goto.go")).dialog())
+                            .clicked()
+                        {
+                            go = true;
+                        }
+                    });
+                },
+            );
             if go {
                 let d = &self.docs[self.active];
                 let lines = d.text.matches('\n').count() + 1;
@@ -1931,7 +1962,7 @@ impl App {
                         g.focus = true;
                     }
                 }
-            } else if cancel || m.should_close() {
+            } else if cancel || !open {
                 self.goto = None;
                 self.focus_editor = true;
             }
@@ -1943,72 +1974,85 @@ impl App {
             let mut cancel = false;
             let preview_font = self.editor_font();
             let dlg = self.font_dlg.as_mut().unwrap();
-            let m = egui::Modal::new(Id::unique("font")).show(ctx, |ui| {
-                ui.set_width(460.0);
-                ui.heading(tr!("font.title"));
-                ui.add_space(6.0);
-                ui.columns(2, |cols| {
-                    let ui = &mut cols[0];
-                    ui.label(tr!("font.family"));
-                    ui.add(
-                        TextEdit::singleline(&mut dlg.filter)
-                            .hint_text(tr!("font.filter"))
-                            .desired_width(f32::INFINITY),
-                    );
-                    egui::ScrollArea::vertical()
-                        .id_salt("families")
-                        .max_height(220.0)
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            if ui
-                                .selectable_label(dlg.family.is_empty(), tr!("font.default"))
+            let open = w11ui::chrome::dialog_window(
+                ctx,
+                "font",
+                &tr!("font.title"),
+                [520.0, 470.0],
+                |ui| {
+                    ui.columns(2, |cols| {
+                        let ui = &mut cols[0];
+                        ui.label(tr!("font.family"));
+                        ui.add(
+                            TextEdit::singleline(&mut dlg.filter)
+                                .hint_text(tr!("font.filter"))
+                                .desired_width(f32::INFINITY),
+                        );
+                        egui::ScrollArea::vertical()
+                            .id_salt("families")
+                            .max_height(220.0)
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                if w11ui::check::option(
+                                    ui,
+                                    dlg.family.is_empty(),
+                                    tr!("font.default"),
+                                )
                                 .clicked()
-                            {
-                                dlg.family.clear();
-                            }
-                            let f = dlg.filter.to_lowercase();
-                            for fam in dlg
-                                .families
-                                .iter()
-                                .filter(|x| f.is_empty() || x.to_lowercase().contains(&f))
-                            {
-                                if ui.selectable_label(dlg.family == *fam, fam).clicked() {
-                                    dlg.family = fam.clone();
+                                {
+                                    dlg.family.clear();
                                 }
-                            }
-                        });
-                    let ui = &mut cols[1];
-                    ui.label(tr!("font.size"));
-                    egui::ScrollArea::vertical()
-                        .id_salt("sizes")
-                        .max_height(250.0)
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            for s in [
-                                8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 16.0, 18.0, 20.0, 22.0,
-                                24.0, 26.0, 28.0, 36.0, 48.0, 72.0,
-                            ] {
-                                if ui.selectable_label(dlg.size == s, format!("{s}")).clicked() {
-                                    dlg.size = s;
+                                let f = dlg.filter.to_lowercase();
+                                for fam in dlg
+                                    .families
+                                    .iter()
+                                    .filter(|x| f.is_empty() || x.to_lowercase().contains(&f))
+                                {
+                                    if w11ui::check::option(ui, dlg.family == *fam, fam).clicked() {
+                                        dlg.family = fam.clone();
+                                    }
                                 }
-                            }
-                        });
-                });
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(tr!("font.preview"))
-                        .font(FontId::new(dlg.size, preview_font.family.clone())),
-                );
-                ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button(tr!("dlg.cancel")).clicked() {
-                        cancel = true;
-                    }
-                    if ui.button(tr!("dlg.ok")).clicked() {
-                        apply = Some((dlg.family.clone(), dlg.size));
-                    }
-                });
-            });
+                            });
+                        let ui = &mut cols[1];
+                        ui.label(tr!("font.size"));
+                        egui::ScrollArea::vertical()
+                            .id_salt("sizes")
+                            .max_height(250.0)
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                for s in [
+                                    8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 16.0, 18.0, 20.0, 22.0,
+                                    24.0, 26.0, 28.0, 36.0, 48.0, 72.0,
+                                ] {
+                                    if w11ui::check::option(ui, dlg.size == s, format!("{s}"))
+                                        .clicked()
+                                    {
+                                        dlg.size = s;
+                                    }
+                                }
+                            });
+                    });
+                    ui.add_space(w11ui::tokens::SPACE_16);
+                    ui.label(
+                        RichText::new(tr!("font.preview"))
+                            .font(FontId::new(dlg.size, preview_font.family.clone())),
+                    );
+                    w11ui::chrome::dialog_buttons(ui, |ui| {
+                        if ui
+                            .add(w11ui::button::standard(tr!("dlg.cancel")).dialog())
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                        if ui
+                            .add(w11ui::button::accent(tr!("dlg.ok")).dialog())
+                            .clicked()
+                        {
+                            apply = Some((dlg.family.clone(), dlg.size));
+                        }
+                    });
+                },
+            );
             if let Some((fam, size)) = apply {
                 self.load_font(ctx, &fam);
                 self.settings.font_family = fam;
@@ -2016,7 +2060,7 @@ impl App {
                 self.settings.save();
                 self.font_dlg = None;
                 self.focus_editor = true;
-            } else if cancel || m.should_close() {
+            } else if cancel || !open {
                 self.font_dlg = None;
                 self.focus_editor = true;
             }
@@ -2025,19 +2069,35 @@ impl App {
         // Errors
         if let Some(e) = self.error.clone() {
             let mut ok = false;
-            let m = egui::Modal::new(Id::unique("error")).show(ctx, |ui| {
-                ui.set_max_width(420.0);
-                ui.heading(tr!("app.name"));
-                ui.add_space(6.0);
-                ui.label(e);
-                ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button(tr!("dlg.ok")).clicked() {
-                        ok = true;
-                    }
-                });
-            });
-            if ok || m.should_close() {
+            let open = w11ui::chrome::dialog_window(
+                ctx,
+                "error",
+                &tr!("app.name"),
+                [w11ui::tokens::DIALOG_W, 170.0],
+                |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = w11ui::tokens::SPACE_12;
+                        let (r, _) = ui.allocate_exact_size(
+                            egui::vec2(w11ui::tokens::ICON_XL, w11ui::tokens::ICON_XL),
+                            egui::Sense::hover(),
+                        );
+                        icons::paint(
+                            ui.painter(),
+                            r,
+                            Icon::Info,
+                            w11ui::tokens::colors(ui.visuals()).danger,
+                        );
+                        ui.add(egui::Label::new(e.as_str()).wrap());
+                    });
+                    w11ui::chrome::dialog_buttons(ui, |ui| {
+                        let b = ui.add(w11ui::button::accent(tr!("dlg.ok")).dialog());
+                        if b.clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                            ok = true;
+                        }
+                    });
+                },
+            );
+            if ok || !open {
                 self.error = None;
                 self.focus_editor = true;
             }
