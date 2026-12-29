@@ -1,4 +1,5 @@
-//! User preferences (font, zoom, word wrap, status bar, language), shared by all windows.
+//! User preferences (font, language, …), shared by all windows. Word wrap, line numbers,
+//! status bar and zoom are what a new tab starts with: each tab keeps its own.
 
 use std::path::PathBuf;
 
@@ -62,8 +63,9 @@ impl Settings {
         std::time::Duration::from_secs(self.backup_interval.clamp(1, 3600))
     }
 
-    pub fn font_px(&self) -> f32 {
-        (self.font_size * self.zoom as f32 / 100.0).clamp(4.0, 400.0)
+    /// Text size at `zoom` percent (the zoom of a tab).
+    pub fn font_px(&self, zoom: u32) -> f32 {
+        (self.font_size * zoom as f32 / 100.0).clamp(4.0, 400.0)
     }
 }
 

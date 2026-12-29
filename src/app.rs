@@ -733,8 +733,11 @@ impl App {
         self.focus_editor = true;
     }
 
+    /// Zoom of this tab; kept as the zoom of the tabs opened next.
     fn set_zoom(&mut self, z: u32) {
-        self.settings.zoom = z.clamp(10, 500);
+        let z = z.clamp(10, 500);
+        self.docs[self.active].zoom = z;
+        self.settings.zoom = z;
         self.settings.save();
     }
 
@@ -748,7 +751,7 @@ impl App {
         } else {
             FontFamily::Monospace
         };
-        FontId::new(self.settings.font_px(), family)
+        FontId::new(self.settings.font_px(self.docs[self.active].zoom), family)
     }
 
     /// Add a fontconfig family to egui (usable from the next frame), with the monospace
@@ -855,19 +858,26 @@ impl App {
                     size: self.settings.font_size,
                 });
             }
-            ZoomIn => self.set_zoom(settings::zoom_step(self.settings.zoom, true)),
-            ZoomOut => self.set_zoom(settings::zoom_step(self.settings.zoom, false)),
+            ZoomIn => self.set_zoom(settings::zoom_step(self.docs[self.active].zoom, true)),
+            ZoomOut => self.set_zoom(settings::zoom_step(self.docs[self.active].zoom, false)),
             ZoomReset => self.set_zoom(100),
+            // this tab only; the choice is kept for the tabs opened next
             ToggleStatusBar => {
-                self.settings.status_bar = !self.settings.status_bar;
+                let d = &mut self.docs[self.active];
+                d.status_bar = !d.status_bar;
+                self.settings.status_bar = d.status_bar;
                 self.settings.save();
             }
             ToggleLineNumbers => {
-                self.settings.line_numbers = !self.settings.line_numbers;
+                let d = &mut self.docs[self.active];
+                d.line_numbers = !d.line_numbers;
+                self.settings.line_numbers = d.line_numbers;
                 self.settings.save();
             }
             ToggleWordWrap => {
-                self.settings.word_wrap = !self.settings.word_wrap;
+                let d = &mut self.docs[self.active];
+                d.word_wrap = !d.word_wrap;
+                self.settings.word_wrap = d.word_wrap;
                 self.settings.save();
                 self.scroll_to_cursor = true;
             }
@@ -972,9 +982,9 @@ impl App {
         MenuState {
             has_selection: d.cursor.0 != d.cursor.1,
             can_reopen: !self.closed.is_empty(),
-            word_wrap: self.settings.word_wrap,
-            line_numbers: self.settings.line_numbers,
-            status_bar: self.settings.status_bar,
+            word_wrap: d.word_wrap,
+            line_numbers: d.line_numbers,
+            status_bar: d.status_bar,
             eol: d.eol,
             encoding: d.encoding,
             lang: w11ui::i18n::current(),
@@ -1097,7 +1107,7 @@ impl eframe::App for App {
         if !self.menu.as_ref().is_some_and(|m| m.is_shown()) {
             self.menu_bar(ui, &menus, &mut out);
         }
-        if self.settings.status_bar {
+        if self.docs[self.active].status_bar {
             self.status_bar(ui, &mut out);
         }
         egui::CentralPanel::default()
@@ -1312,7 +1322,7 @@ impl App {
         }
         let st = d.stats.clone();
         let (eol, enc) = (d.eol, d.encoding);
-        let zoom = self.settings.zoom;
+        let zoom = d.zoom;
         w11ui::chrome::status_bar(ui, "status", |ui| {
             // groups 12 apart with a 1 × 16 line between them
             ui.spacing_mut().item_spacing.x = w11ui::tokens::SPACE_12;
@@ -1418,8 +1428,8 @@ impl App {
         self.conflict_banner(ui);
         let ctx = ui.ctx().clone();
         let font = self.editor_font();
-        let wrap = self.settings.word_wrap;
-        let show_numbers = self.settings.line_numbers;
+        let wrap = self.docs[self.active].word_wrap;
+        let show_numbers = self.docs[self.active].line_numbers;
         let color = ui.visuals().text_color();
         let row_h = ctx.fonts_mut(|f| f.row_height(&font));
         let d = &mut self.docs[self.active];

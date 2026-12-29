@@ -148,6 +148,12 @@ pub struct Stats {
 pub struct Doc {
     /// Stable id of the tab (name of its file in the session folder).
     pub id: String,
+    /// What the View menu sets, for this tab only (a new tab starts as it was last set).
+    pub word_wrap: bool,
+    pub line_numbers: bool,
+    pub status_bar: bool,
+    /// Zoom in percent.
+    pub zoom: u32,
     pub path: Option<PathBuf>,
     pub text: String,
     pub encoding: Encoding,
@@ -197,8 +203,13 @@ pub fn new_id() -> String {
 
 impl Doc {
     pub fn empty(untitled: usize) -> Self {
+        let s = crate::settings::Settings::load();
         Doc {
             id: new_id(),
+            word_wrap: s.word_wrap,
+            line_numbers: s.line_numbers,
+            status_bar: s.status_bar,
+            zoom: s.zoom,
             path: None,
             text: String::new(),
             encoding: Encoding::Utf8,
