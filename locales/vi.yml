@@ -52,6 +52,7 @@ find:
   replace_all: Thay tất cả
   match_case: Phân biệt hoa thường
   wrap: Tìm vòng lại từ đầu
+  wrap_short: Vòng lại
   options: Tuỳ chọn
   close: Đóng
   toggle_replace: Hiện/ẩn thay thế

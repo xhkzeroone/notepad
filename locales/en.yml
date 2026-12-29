@@ -52,6 +52,7 @@ find:
   replace_all: Replace all
   match_case: Match case
   wrap: Wrap around
+  wrap_short: Wrap
   options: Options
   close: Close
   toggle_replace: Toggle replace

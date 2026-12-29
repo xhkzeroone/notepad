@@ -1773,128 +1773,47 @@ impl App {
         self.editor_rect = rect;
     }
 
+    /// Find and replace: w11ui's FindBox (the floating box at the top right of the text), with
+    /// match case and wrap around as toggles on the box.
     fn find_box(&mut self, ctx: &egui::Context) {
         if !self.find.open {
             return;
         }
-        let mut act: Vec<Action> = vec![];
-        let mut close = false;
-        let mut replace_one = false;
-        let mut replace_all = false;
-        let w = 380.0;
-        let pos = egui::pos2(
-            self.editor_rect.max.x - w - 24.0,
-            self.editor_rect.min.y + 8.0,
-        );
         let fb = &mut self.find;
-        egui::Area::new(Id::unique("find_box"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(pos)
-            .show(ctx, |ui| {
-                egui::Frame::popup(ui.style())
-                    .inner_margin(w11ui::tokens::INSET_FLYOUT)
-                    .show(ui, |ui| {
-                        ui.set_width(w);
-                        ui.horizontal(|ui| {
-                            let arrow = if fb.replace {
-                                Icon::ChevronDown
-                            } else {
-                                Icon::ChevronRight
-                            };
-                            if icons::button(ui, arrow, &tr!("find.toggle_replace"), false)
-                                .clicked()
-                            {
-                                fb.replace = !fb.replace;
-                            }
-                            let q = ui.add(
-                                TextEdit::singleline(&mut fb.query)
-                                    .hint_text(tr!("find.find"))
-                                    // toggle 32 + 8, then 8 + four icon buttons 32 apart by 2
-                                    .desired_width(w - 40.0 - 8.0 - 4.0 * 32.0 - 3.0 * 2.0)
-                                    .id(Id::unique("find_query")),
-                            );
-                            // the field's own spacing (8) comes after it; icon buttons are 2 apart
-                            ui.spacing_mut().item_spacing.x = w11ui::tokens::SPACE_2;
-                            if fb.focus_query {
-                                q.request_focus();
-                                fb.focus_query = false;
-                            }
-                            if q.changed() {
-                                fb.not_found = false;
-                            }
-                            if q.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                                act.push(if ui.input(|i| i.modifiers.shift) {
-                                    Action::FindPrev
-                                } else {
-                                    Action::FindNext
-                                });
-                                fb.focus_query = true;
-                            }
-                            if icons::button(ui, Icon::Up, &tr!("act.find_prev"), false).clicked() {
-                                act.push(Action::FindPrev);
-                            }
-                            if icons::button(ui, Icon::Down, &tr!("act.find_next"), false).clicked()
-                            {
-                                act.push(Action::FindNext);
-                            }
-                            let opt = icons::button(ui, Icon::More, &tr!("find.options"), false);
-                            egui::Popup::menu(&opt)
-                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                                .show(|ui| {
-                                    ctxmenu::begin(ui);
-                                    if ctxmenu::check(ui, fb.case, &tr!("find.match_case"))
-                                        .clicked()
-                                    {
-                                        fb.case = !fb.case;
-                                    }
-                                    if ctxmenu::check(ui, fb.wrap, &tr!("find.wrap")).clicked() {
-                                        fb.wrap = !fb.wrap;
-                                    }
-                                });
-                            if icons::button(ui, Icon::Close, &tr!("find.close"), false).clicked() {
-                                close = true;
-                            }
-                        });
-                        if fb.replace {
-                            ui.horizontal(|ui| {
-                                // under the query field: the toggle button (32) and the gap
-                                ui.add_space(
-                                    w11ui::tokens::ICON_BUTTON_W + ui.spacing().item_spacing.x,
-                                );
-                                // the buttons end on the same right edge as the row above
-                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    if ui
-                                        .add(w11ui::button::standard(tr!("find.replace_all")))
-                                        .clicked()
-                                    {
-                                        replace_all = true;
-                                    }
-                                    if ui
-                                        .add(w11ui::button::standard(tr!("find.replace_one")))
-                                        .clicked()
-                                    {
-                                        replace_one = true;
-                                    }
-                                    ui.add(
-                                        TextEdit::singleline(&mut fb.with)
-                                            .hint_text(tr!("find.replace_with"))
-                                            .desired_width(ui.available_width()),
-                                    );
-                                });
-                            });
-                        }
-                        if fb.not_found || fb.message.is_some() {
-                            let msg = fb.message.clone().unwrap_or_else(|| tr!("find.not_found"));
-                            ui.label(RichText::new(msg).size(w11ui::tokens::TEXT_SMALL).color(
-                                if fb.not_found {
-                                    w11ui::tokens::colors(ui.visuals()).danger
-                                } else {
-                                    ui.visuals().weak_text_color()
-                                },
-                            ));
-                        }
-                    });
-            });
+        let mut case = fb.case;
+        let mut wrap = fb.wrap;
+        let message = if fb.not_found {
+            Some((tr!("find.not_found"), true))
+        } else {
+            fb.message.clone().map(|m| (m, false))
+        };
+        let mut b = w11ui::findbox::FindBox::new(
+            Id::unique("find_box"),
+            &mut fb.query,
+            &mut fb.focus_query,
+        )
+        .hint(tr!("find.find"))
+        .toggle("Aa", tr!("find.match_case"), &mut case)
+        .toggle(tr!("find.wrap_short"), tr!("find.wrap"), &mut wrap)
+        .replace(&mut fb.replace, &mut fb.with);
+        if let Some((m, err)) = message {
+            b = b.message(m, err);
+        }
+        let r = b.show(ctx, self.editor_rect);
+        fb.case = case;
+        fb.wrap = wrap;
+        if r.changed {
+            fb.not_found = false;
+        }
+        let mut act: Vec<Action> = vec![];
+        if r.next {
+            act.push(Action::FindNext);
+        }
+        if r.prev {
+            act.push(Action::FindPrev);
+        }
+        let mut close = r.close;
+        let (replace_one, replace_all) = (r.replace_one, r.replace_all);
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             close = true;
         }
