@@ -31,7 +31,7 @@ act:
   goto: Go to
   select_all: Select all
   time_date: Time/Date
-  font: Font
+  font: Font and colors…
   zoom: Zoom
   zoom_in: Zoom in
   zoom_out: Zoom out
@@ -62,8 +62,10 @@ goto:
   line: "Line number"
   go: Go to
   beyond: The line number is beyond the total number of lines
+colors:
+  title: Colors
 font:
-  title: Font
+  title: Font and colors
   family: Family
   size: Size
   filter: Search fonts

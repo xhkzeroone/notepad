@@ -20,6 +20,9 @@ pub struct Settings {
     /// Seconds between two backups of unsaved tabs (Notepad++ "periodic backup", default 7).
     pub backup_interval: u64,
     pub line_numbers: bool,
+    /// Background and text of the editor (sRGB); `None` = the theme's.
+    pub bg: Option<[u8; 3]>,
+    pub fg: Option<[u8; 3]>,
 }
 
 impl Default for Settings {
@@ -33,6 +36,8 @@ impl Default for Settings {
             language: String::new(),
             backup_interval: 7,
             line_numbers: false,
+            bg: None,
+            fg: None,
         }
     }
 }

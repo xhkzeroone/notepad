@@ -31,7 +31,7 @@ act:
   goto: Đi tới dòng
   select_all: Chọn tất cả
   time_date: Giờ/Ngày
-  font: Phông chữ
+  font: Phông chữ và màu…
   zoom: Thu phóng
   zoom_in: Phóng to
   zoom_out: Thu nhỏ
@@ -62,8 +62,10 @@ goto:
   line: "Số dòng"
   go: Đi tới
   beyond: Số dòng vượt quá tổng số dòng
+colors:
+  title: Màu
 font:
-  title: Phông chữ
+  title: Phông chữ và màu
   family: Họ phông
   size: Cỡ chữ
   filter: Tìm phông

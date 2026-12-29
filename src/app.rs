@@ -49,6 +49,8 @@ struct FontDlg {
     filter: String,
     family: String,
     size: f32,
+    bg: Option<[u8; 3]>,
+    fg: Option<[u8; 3]>,
 }
 
 pub struct App {
@@ -744,6 +746,16 @@ impl App {
     // -----------------------------------------------------------------------------------------
     // Fonts
 
+    /// Background and text of the editor: the chosen colors, or the theme's.
+    fn editor_colors(&self, v: &egui::Visuals) -> (Color32, Color32) {
+        w11ui::colortheme::resolve(
+            self.settings.bg,
+            self.settings.fg,
+            v.panel_fill,
+            v.text_color(),
+        )
+    }
+
     fn editor_font(&self) -> FontId {
         let f = &self.settings.font_family;
         let family = if !f.is_empty() && self.fonts_ready.contains(f) {
@@ -856,6 +868,8 @@ impl App {
                     filter: String::new(),
                     family: self.settings.font_family.clone(),
                     size: self.settings.font_size,
+                    bg: self.settings.bg,
+                    fg: self.settings.fg,
                 });
             }
             ZoomIn => self.set_zoom(settings::zoom_step(self.docs[self.active].zoom, true)),
@@ -1110,10 +1124,11 @@ impl eframe::App for App {
         if self.docs[self.active].status_bar {
             self.status_bar(ui, &mut out);
         }
+        let (bg, fg) = self.editor_colors(ui.visuals());
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(ui.visuals().panel_fill)
+                    .fill(bg)
                     // pane inset 12 (the scrollbar keeps the right edge)
                     .inner_margin(egui::Margin {
                         left: w11ui::tokens::INSET_PANE,
@@ -1122,7 +1137,17 @@ impl eframe::App for App {
                         bottom: 0,
                     }),
             )
-            .show(ui, |ui| self.editor(ui));
+            .show(ui, |ui| {
+                // chosen colors: the text, line numbers and cursor follow the text color
+                if self.settings.bg.is_some() || self.settings.fg.is_some() {
+                    let v = ui.visuals_mut();
+                    v.override_text_color = Some(fg);
+                    v.weak_text_color = Some(fg.gamma_multiply(0.55));
+                    v.text_cursor.stroke.color = fg;
+                    v.extreme_bg_color = bg;
+                }
+                self.editor(ui)
+            });
         self.find_box(&ctx);
         self.modals(&ctx);
         self.pending.extend(out);
@@ -1962,75 +1987,116 @@ impl App {
             }
         }
 
-        // Font
+        // Font and colors
         if self.font_dlg.is_some() {
-            let mut apply = None;
+            let mut apply = false;
             let mut cancel = false;
             let preview_font = self.editor_font();
+            let v = ctx.global_style().visuals.clone();
+            let (dbg, dfg) = (v.panel_fill, v.text_color());
             let dlg = self.font_dlg.as_mut().unwrap();
             let open = w11ui::chrome::dialog_window(
                 ctx,
                 "font",
                 &tr!("font.title"),
-                [520.0, 470.0],
+                [600.0, 600.0],
                 |ui| {
-                    ui.columns(2, |cols| {
-                        let ui = &mut cols[0];
-                        ui.label(tr!("font.family"));
-                        ui.add(
-                            TextEdit::singleline(&mut dlg.filter)
-                                .hint_text(tr!("font.filter"))
-                                .desired_width(f32::INFINITY),
-                        );
-                        egui::ScrollArea::vertical()
-                            .id_salt("families")
-                            .max_height(220.0)
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                if w11ui::check::option(
-                                    ui,
-                                    dlg.family.is_empty(),
-                                    tr!("font.default"),
-                                )
-                                .clicked()
-                                {
-                                    dlg.family.clear();
-                                }
-                                let f = dlg.filter.to_lowercase();
-                                for fam in dlg
-                                    .families
-                                    .iter()
-                                    .filter(|x| f.is_empty() || x.to_lowercase().contains(&f))
-                                {
-                                    if w11ui::check::option(ui, dlg.family == *fam, fam).clicked() {
-                                        dlg.family = fam.clone();
-                                    }
-                                }
-                            });
-                        let ui = &mut cols[1];
-                        ui.label(tr!("font.size"));
-                        egui::ScrollArea::vertical()
-                            .id_salt("sizes")
-                            .max_height(250.0)
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                for s in [
-                                    8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 16.0, 18.0, 20.0, 22.0,
-                                    24.0, 26.0, 28.0, 36.0, 48.0, 72.0,
-                                ] {
-                                    if w11ui::check::option(ui, dlg.size == s, format!("{s}"))
+                    use w11ui::tokens as tk;
+                    // two lists side by side, each of a fixed width (columns + scroll areas
+                    // grew wider than the window and cut off the buttons)
+                    let full = ui.available_width();
+                    let size_w = 140.0;
+                    let fam_w = full - size_w - tk::SPACE_16;
+                    let list_h = 220.0;
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = tk::SPACE_16;
+                        ui.allocate_ui(egui::vec2(fam_w, list_h + 70.0), |ui| {
+                            ui.set_width(fam_w);
+                            ui.vertical(|ui| {
+                                ui.label(tr!("font.family"));
+                                ui.add(
+                                    TextEdit::singleline(&mut dlg.filter)
+                                        .hint_text(tr!("font.filter"))
+                                        .desired_width(fam_w),
+                                );
+                                egui::ScrollArea::vertical()
+                                    .id_salt("families")
+                                    .auto_shrink([false, false])
+                                    .max_height(list_h)
+                                    .show(ui, |ui| {
+                                        if w11ui::check::option(
+                                            ui,
+                                            dlg.family.is_empty(),
+                                            tr!("font.default"),
+                                        )
                                         .clicked()
-                                    {
-                                        dlg.size = s;
-                                    }
-                                }
+                                        {
+                                            dlg.family.clear();
+                                        }
+                                        let f = dlg.filter.to_lowercase();
+                                        for fam in dlg.families.iter().filter(|x| {
+                                            f.is_empty() || x.to_lowercase().contains(&f)
+                                        }) {
+                                            if w11ui::check::option(ui, dlg.family == *fam, fam)
+                                                .clicked()
+                                            {
+                                                dlg.family = fam.clone();
+                                            }
+                                        }
+                                    });
                             });
+                        });
+                        ui.allocate_ui(egui::vec2(size_w, list_h + 70.0), |ui| {
+                            ui.set_width(size_w);
+                            ui.vertical(|ui| {
+                                ui.label(tr!("font.size"));
+                                egui::ScrollArea::vertical()
+                                    .id_salt("sizes")
+                                    .auto_shrink([false, false])
+                                    .max_height(list_h + 34.0)
+                                    .show(ui, |ui| {
+                                        for s in [
+                                            8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 16.0, 18.0,
+                                            20.0, 22.0, 24.0, 26.0, 28.0, 36.0, 48.0, 72.0,
+                                        ] {
+                                            if w11ui::check::option(
+                                                ui,
+                                                dlg.size == s,
+                                                format!("{s}"),
+                                            )
+                                            .clicked()
+                                            {
+                                                dlg.size = s;
+                                            }
+                                        }
+                                    });
+                            });
+                        });
                     });
-                    ui.add_space(w11ui::tokens::SPACE_16);
-                    ui.label(
-                        RichText::new(tr!("font.preview"))
-                            .font(FontId::new(dlg.size, preview_font.family.clone())),
-                    );
+                    ui.add_space(tk::SPACE_16);
+                    ui.label(tr!("colors.title"));
+                    ui.add_space(tk::SPACE_4);
+                    w11ui::colortheme::picker(ui, &mut dlg.bg, &mut dlg.fg, dbg, dfg);
+                    ui.add_space(tk::SPACE_12);
+                    // preview: the chosen font, size and colors
+                    let (bg, fg) = w11ui::colortheme::resolve(dlg.bg, dlg.fg, dbg, dfg);
+                    egui::Frame::new()
+                        .fill(bg)
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            tk::colors(ui.visuals()).stroke_hairline,
+                        ))
+                        .corner_radius(tk::RADIUS_MD)
+                        .inner_margin(egui::Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.set_height(48.0);
+                            ui.label(
+                                RichText::new(tr!("font.preview"))
+                                    .font(FontId::new(dlg.size, preview_font.family.clone()))
+                                    .color(fg),
+                            );
+                        });
                     w11ui::chrome::dialog_buttons(ui, |ui| {
                         if ui
                             .add(w11ui::button::standard(tr!("dlg.cancel")).dialog())
@@ -2042,17 +2108,19 @@ impl App {
                             .add(w11ui::button::accent(tr!("dlg.ok")).dialog())
                             .clicked()
                         {
-                            apply = Some((dlg.family.clone(), dlg.size));
+                            apply = true;
                         }
                     });
                 },
             );
-            if let Some((fam, size)) = apply {
-                self.load_font(ctx, &fam);
-                self.settings.font_family = fam;
-                self.settings.font_size = size;
+            if apply {
+                let d = self.font_dlg.take().unwrap();
+                self.load_font(ctx, &d.family);
+                self.settings.font_family = d.family;
+                self.settings.font_size = d.size;
+                self.settings.bg = d.bg;
+                self.settings.fg = d.fg;
                 self.settings.save();
-                self.font_dlg = None;
                 self.focus_editor = true;
             } else if cancel || !open {
                 self.font_dlg = None;
