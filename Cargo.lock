@@ -4214,6 +4214,7 @@ dependencies = [
  "md5",
  "png",
  "raw-window-handle",
+ "resvg",
  "rust-i18n",
  "serde",
  "wayland-backend",
