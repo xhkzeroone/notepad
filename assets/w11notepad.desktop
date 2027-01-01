@@ -13,6 +13,8 @@ StartupWMClass=w11notepad
 Categories=Utility;TextEditor;
 Keywords=text;editor;notepad;txt;
 MimeType=text/plain;text/x-log;text/x-readme;text/csv;text/tab-separated-values;
+X-W11-Tile=w11notepad --tile
+X-W11-Tile-Interval=1800
 Actions=new-window;
 
 [Desktop Action new-window]

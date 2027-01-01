@@ -13,7 +13,7 @@ data="${XDG_DATA_HOME:-$HOME/.local/share}"
 mkdir -p "$bin" "$data/applications" "$data/icons/hicolor/scalable/apps" "$data/icons/hicolor/16x16/apps" "$data/icons/hicolor/scalable/mimetypes" "$data/mime/packages"
 install -m 755 target/release/notepad "$bin/w11notepad"
 # absolute Exec path: works even when ~/.local/bin is not in the PATH of Dolphin/Plasma
-sed "s|^Exec=w11notepad|Exec=$bin/w11notepad|" "$here/assets/w11notepad.desktop" > "$data/applications/w11notepad.desktop"
+sed -e "s|^Exec=w11notepad|Exec=$bin/w11notepad|" -e "s|^X-W11-Tile=w11notepad|X-W11-Tile=$bin/w11notepad|" "$here/assets/w11notepad.desktop" > "$data/applications/w11notepad.desktop"
 chmod 644 "$data/applications/w11notepad.desktop"
 install -m 644 "$here/assets/w11notepad.svg" "$data/icons/hicolor/scalable/apps/w11notepad.svg"
 # the 16 px drawing of the same icon (flat glyph, for the panel and small lists)

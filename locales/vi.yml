@@ -82,3 +82,5 @@ conflict:
   text: "%{name} đã bị chương trình khác sửa sau khi bản chưa lưu này được giữ lại."
   reload: Tải lại từ đĩa
   keep: Giữ bản của tôi
+tile:
+  unsaved: "%{name} (chưa lưu)"

@@ -82,3 +82,5 @@ conflict:
   text: "%{name} was changed by another program after this unsaved copy was kept."
   reload: Reload from disk
   keep: Keep my version
+tile:
+  unsaved: "%{name} (not saved)"

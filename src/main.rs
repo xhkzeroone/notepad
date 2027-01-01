@@ -13,6 +13,7 @@ mod find;
 mod menu;
 mod session;
 mod settings;
+mod tile;
 
 /// Started by "New window": begin with an empty tab, do not take over other sessions.
 pub const NEW_WINDOW_ARG: &str = "--new-window";
@@ -26,7 +27,10 @@ fn main() -> eframe::Result {
     let mut adopt = session::Adopt::All;
     let mut args = std::env::args_os().skip(1);
     while let Some(a) = args.next() {
-        if a == NEW_WINDOW_ARG {
+        if a == "--tile" {
+            // the live tile of the wdock Start screen (X-W11-Tile): write it, exit
+            std::process::exit(tile::run());
+        } else if a == NEW_WINDOW_ARG {
             adopt = session::Adopt::None;
         } else if a == TAKE_ARG {
             adopt = args

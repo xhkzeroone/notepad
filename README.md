@@ -32,6 +32,13 @@ Works like Notepad++'s *session snapshot and periodic backup*:
   shows a bar: *Reload from disk* / *Keep my version*.
 - File › Reopen closed tab (Ctrl+Shift+T) brings closed tabs back (last 25, also after restart).
 
+## Live tile
+
+On the [wdock](https://github.com/xhkzeroone/wdock) Start screen: the first lines of the last
+three tabs (the active tab of the window used last first), unsaved text included, read from the
+session folders; the badge counts the tabs not saved. `w11notepad --tile` writes it; the dock runs
+it every half hour (`X-W11-Tile`), a window writes it after saving its session (at most every 30 s).
+
 ## Input methods
 Uses `w11ui::textinput` (text-input-v3 with surrounding text, `delete_surrounding_text` and
 v2 `preedit_hint`), so fcitx5/ibus in surrounding-text mode can fix already typed text, and

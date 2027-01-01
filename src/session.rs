@@ -375,6 +375,8 @@ fn writer(dir: PathBuf, rx: Receiver<Msg>) {
                 if let Err(e) = write_snapshot(&dir, &s) {
                     eprintln!("session: {e}");
                 }
+                // the Start screen tile shows the first lines of the tabs
+                crate::tile::publish_soon();
             }
             Msg::Flush(done) => {
                 let _ = done.send(());
