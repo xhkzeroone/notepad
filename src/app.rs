@@ -250,6 +250,38 @@ impl App {
                 .any(|d| d.session_gen != d.generation)
     }
 
+    /// What was typed into the window of a very large document goes into it, unless the user
+    /// is just typing on: anything else (a shortcut, the mouse, a menu, another tab, closing,
+    /// a pause of a second) might read the document.
+    fn flush_typed(&mut self, ctx: &egui::Context) {
+        let Some(w) = self.win.as_mut().filter(|w| w.dirty) else {
+            return;
+        };
+        let typing = ctx.input(|i| {
+            i.events.iter().all(|e| match e {
+                Event::Text(_) | Event::Ime(_) | Event::PointerMoved(_) | Event::MouseMoved(_) => true,
+                Event::Key { key, modifiers, .. } => {
+                    !(modifiers.command || modifiers.alt || modifiers.ctrl)
+                        && !matches!(key, Key::Escape)
+                        && !key.name().starts_with('F')
+                }
+                _ => false,
+            }) && !i.viewport().close_requested()
+                && i.time - w.typed_at < 1.0
+        });
+        let d = &self.docs[self.active];
+        let keep = typing && self.editor_focused && self.pending.is_empty() && d.id == w.doc_id;
+        if keep {
+            ctx.request_repaint_after(Duration::from_millis(1050));
+            return;
+        }
+        if let Some(d) = self.docs.iter_mut().find(|d| d.id == w.doc_id) {
+            w.flush(d);
+        } else {
+            w.dirty = false;
+        }
+    }
+
     fn save_session(&mut self) {
         let Some(s) = &mut self.session else { return };
         let snap = session::snapshot(&mut self.docs, &mut self.closed, self.active);
@@ -1376,6 +1408,7 @@ impl eframe::App for App {
             self.pending.extend(m.poll());
         }
         w11ui::sysconf::poll(&ctx);
+        self.flush_typed(&ctx);
 
         // files from a later `notepad FILE…`: tabs here, window raised
         let mut raise = false;
@@ -1904,6 +1937,7 @@ impl App {
                 }
             }
             if let Some((p, s)) = self.set_cursor.take() {
+                w.flush(d);
                 d.cursor = (p, s);
                 w.parked = false;
                 if self.select_all_pending {
@@ -2158,6 +2192,7 @@ impl App {
                 rect = ui.clip_rect();
             });
         if let (Some(line), Some(w)) = (rewindow, self.win.as_mut()) {
+            w.flush(d);
             *w = w.moved(d, line, false, w.row_h);
             // keep the cursor where it was in the document
             if w.contains_char(d.cursor.0) && w.contains_char(d.cursor.1) {
@@ -2679,3 +2714,4 @@ fn entries_ui(ui: &mut Ui, entries: &[Entry], out: &mut Vec<Action>) {
         }
     }
 }
+

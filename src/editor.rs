@@ -42,7 +42,18 @@ pub struct Win {
     pub parked: bool,
     /// Frames to wait after a jump before following the view again (the scroll is settling).
     pub settle: u8,
+    /// `text` as last put into the undo history.
+    committed: String,
+    /// Typed into `text` but not yet put into the document (a very large one: moving the rest
+    /// of it in memory for each key would slow typing). [`Win::flush`] does it, once typing
+    /// pauses or before anything else reads the document.
+    pub dirty: bool,
+    /// When a key was last typed into the window (egui time).
+    pub typed_at: f64,
 }
+
+/// Documents larger than this keep typed text in the window until typing pauses.
+pub const LAZY: usize = 8 << 20;
 
 /// Byte offset where line `line` (0-based) starts.
 fn line_start(text: &str, line: usize) -> usize {
@@ -92,6 +103,7 @@ impl Win {
     /// Like [`Win::place`], but found from this window (same document, not edited since):
     /// only the text between the two windows is walked, not the whole document.
     pub fn moved(&self, d: &Doc, center: usize, all: bool, row_h: f32) -> Win {
+        debug_assert!(!self.dirty, "flush before moving the window");
         if self.doc_id != d.id || self.synced != d.generation {
             return Self::place(d, center, all, row_h);
         }
@@ -134,6 +146,7 @@ impl Win {
         };
         let text = d.text[start_byte..end_byte].to_string();
         let chars = crate::doc::count_chars(&text);
+        debug_assert!(!d.text.is_empty() || text.is_empty());
         Win {
             doc_id: d.id.clone(),
             synced: d.generation,
@@ -145,12 +158,15 @@ impl Win {
             chars,
             chars_after: total_chars - start_char - chars,
             total_lines: total,
-            text,
             row_h,
             all,
             fresh: true,
             parked: false,
             settle: 0,
+            committed: text.clone(),
+            dirty: false,
+            typed_at: 0.0,
+            text,
         }
     }
 
@@ -158,23 +174,34 @@ impl Win {
         c >= self.start_char && c <= self.start_char + self.chars
     }
 
-    /// The editor changed `text`: put it back into the document (and into its undo history).
+    /// The editor changed `text`: into the undo history, and into the document (a very large
+    /// one: later, see [`Win::dirty`]).
     pub fn commit(&mut self, d: &mut Doc, time: f64) {
-        record_edit(
-            d,
-            self.start_byte,
-            &d.text[self.start_byte..self.end_byte].to_string(),
-            &self.text,
-            time,
-        );
-        d.text
-            .replace_range(self.start_byte..self.end_byte, &self.text);
-        let new_nl = self.text.bytes().filter(|b| *b == b'\n').count();
+        record_edit(d, self.start_byte, &self.committed, &self.text, time);
+        self.committed.clone_from(&self.text);
+        let new_nl = memchr::memchr_iter(b'\n', self.text.as_bytes()).count();
         let old_nl = self.end_line - self.start_line;
         self.total_lines = self.total_lines + new_nl - old_nl;
         self.end_line = self.start_line + new_nl;
-        self.end_byte = self.start_byte + self.text.len();
         self.chars = crate::doc::count_chars(&self.text);
+        self.typed_at = time;
+        if d.text.len() > LAZY {
+            self.dirty = true;
+            d.modified = true;
+        } else {
+            self.dirty = true;
+            self.flush(d);
+        }
+    }
+
+    /// Put what was typed into the window into the document.
+    pub fn flush(&mut self, d: &mut Doc) {
+        if !self.dirty || d.id != self.doc_id {
+            return;
+        }
+        d.text.replace_range(self.start_byte..self.end_byte, &self.text);
+        self.end_byte = self.start_byte + self.text.len();
+        self.dirty = false;
         d.edited();
         self.synced = d.generation;
     }
