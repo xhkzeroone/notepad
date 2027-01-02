@@ -7,8 +7,16 @@ menu:
   file: _Tệp
   edit: _Sửa
   view: _Xem
+  compare: _So sánh
   language: Ngôn ngữ
 act:
+  compare_tab: So với tab
+  compare_saved: So với bản đã lưu
+  compare_clipboard: So với clipboard
+  compare_file: So với tệp…
+  next_diff: Chỗ khác tiếp theo
+  prev_diff: Chỗ khác trước đó
+  close_compare: Đóng so sánh
   new_tab: Tab mới
   new_window: Cửa sổ mới
   open: Mở
@@ -76,6 +84,7 @@ dlg:
   ok: OK
   cancel: Huỷ
 err:
+  clipboard: "Clipboard không có chữ"
   open: "Không mở được %{p}: %{e}"
   save: "Không lưu được %{p}: %{e}"
 conflict:
@@ -84,3 +93,29 @@ conflict:
   keep: Giữ bản của tôi
 tile:
   unsaved: "%{name} (chưa lưu)"
+cmp:
+  comparing: Đang so…
+  equal: Hai bên giống nhau
+  added: "%{n} thêm"
+  removed: "%{n} xoá"
+  changed: "%{n} sửa"
+  moved: "%{n} dời chỗ"
+  rough: Ước lượng
+  rough_tip: Văn bản quá lớn hoặc khác nhau quá nhiều; bộ so dừng tinh chỉnh sau vài giây.
+  position: "%{k} / %{n}"
+  fold: Chỉ chỗ khác
+  options: Bỏ qua
+  ignore_case: Hoa / thường
+  ignore_spaces: Khoảng trắng hai đầu và khoảng trắng liền nhau
+  ignore_empty: Dòng trống
+  detect_moves: Tìm dòng dời chỗ
+  close: Đóng so sánh (Esc)
+  swap: Đổi bên
+  again: So lại
+  next: Chỗ khác tiếp theo (F7)
+  prev: Chỗ khác trước đó (Shift+F7)
+  saved: "%{name} (đã lưu)"
+  clipboard: Clipboard
+  folded: "%{n} dòng giống nhau"
+  unfold: Hiện các dòng này
+  goto_tip: Nhấp đúp để tới dòng này

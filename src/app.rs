@@ -1,6 +1,6 @@
 //! The Notepad window.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,6 +18,7 @@ use w11ui::tabs::{TabEvent, TabIcon};
 use w11ui::textinput::TextInput;
 use w11ui::{GlobalMenu, ctxmenu};
 
+use crate::compare::{self, Request, Side, Source};
 use crate::dialogs;
 use crate::doc::{Doc, Encoding, Eol, byte_of, char_of};
 use crate::find;
@@ -83,6 +84,11 @@ pub struct App {
     window: Option<w11ui::filechooser::WindowRef>,
     /// Window of lines shown when the active tab is a large file.
     win: Option<crate::editor::Win>,
+    /// Compare view of a tab (by id), shown instead of its editor.
+    compares: HashMap<String, compare::View>,
+    /// "Compare with clipboard" for tab id: waiting for the paste asked for, since.
+    clip_wait: Option<(String, Instant)>,
+    clip_text: Option<String>,
     select_all_pending: bool,
     save_all_running: bool,
     error: Option<String>,
@@ -171,6 +177,9 @@ impl App {
             file_dlg: None,
             window: None,
             win: None,
+            compares: HashMap::new(),
+            clip_wait: None,
+            clip_text: None,
             select_all_pending: false,
             save_all_running: false,
             error: None,
@@ -296,6 +305,7 @@ impl App {
             return;
         }
         let d = self.docs.remove(i);
+        self.compares.remove(&d.id);
         if !d.is_pristine() {
             self.closed.push(d);
             let n = self.closed.len();
@@ -329,6 +339,7 @@ impl App {
             return;
         }
         let mut d = self.docs.remove(i);
+        self.compares.remove(&d.id);
         let backup = d.backup.clone();
         let started = session::Session::hand_off(&mut d).and_then(|dir| {
             let exe = std::env::current_exe()?;
@@ -562,6 +573,12 @@ impl App {
                 for f in paths {
                     self.open_path(&f);
                 }
+            }
+            dialogs::Kind::CompareWith(id) => {
+                if let Some(f) = paths.first() {
+                    self.compare_with_file(ctx, &id, f, false);
+                }
+                return;
             }
             dialogs::Kind::SaveAs(id) => {
                 if let (Some(f), Some(i)) =
@@ -926,6 +943,53 @@ impl App {
                 let a = (self.active + n - 1) % n;
                 self.activate(a);
             }
+            CompareTab(i) => {
+                if let Some(d) = self.docs.get(i).filter(|_| i != self.active) {
+                    let s = Side::new(Source::Tab(d.id.clone()), d.title(), d.text.clone(), d.generation);
+                    self.start_compare(ctx, s, false);
+                }
+            }
+            CompareSaved => {
+                if let Some(p) = self.docs[self.active].path.clone() {
+                    let id = self.docs[self.active].id.clone();
+                    self.compare_with_file(ctx, &id, &p, true);
+                }
+            }
+            CompareClipboard => {
+                self.clip_wait = Some((self.docs[self.active].id.clone(), Instant::now()));
+                self.clip_text = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
+            CompareFile => {
+                if self.file_dlg.is_none() {
+                    let start = self.docs[self.active]
+                        .path
+                        .as_ref()
+                        .and_then(|p| p.parent().map(Path::to_path_buf))
+                        .unwrap_or_else(home);
+                    let id = self.docs[self.active].id.clone();
+                    self.file_dlg = Some(dialogs::spawn(
+                        ctx,
+                        dialogs::Kind::CompareWith(id),
+                        &start,
+                        &tr!("act.compare_file"),
+                        self.window,
+                    ));
+                }
+            }
+            NextDiff | PrevDiff => {
+                let id = &self.docs[self.active].id;
+                if let Some(v) = self.compares.get_mut(id) {
+                    v.step(a == NextDiff);
+                }
+            }
+            CloseCompare => {
+                let id = self.docs[self.active].id.clone();
+                if self.compares.remove(&id).is_some() {
+                    self.focus_editor = true;
+                    self.scroll_to_cursor = true;
+                }
+            }
         }
         ctx.request_repaint();
     }
@@ -961,8 +1025,15 @@ impl App {
             (c, Key::PageUp, PrevTab),
             (Modifiers::NONE, Key::F3, FindNext),
             (Modifiers::NONE, Key::F5, TimeDate),
+            (Modifiers::SHIFT, Key::F7, PrevDiff),
+            (Modifiers::NONE, Key::F7, NextDiff),
+            (Modifiers::ALT, Key::D, CompareSaved),
         ];
         let mut out = vec![];
+        // Esc leaves the comparison (the find box takes it first while it is open)
+        if !self.find.open && self.compares.contains_key(&self.docs[self.active].id) {
+            list_escape(ctx, &mut out);
+        }
         ctx.input_mut(|i| {
             for (m, k, a) in list {
                 if i.consume_shortcut(&KeyboardShortcut::new(*m, *k)) {
@@ -1002,7 +1073,115 @@ impl App {
             eol: d.eol,
             encoding: d.encoding,
             lang: w11ui::i18n::current(),
+            other_tabs: self
+                .docs
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != self.active)
+                .map(|(i, d)| (i, d.title()))
+                .collect(),
+            has_file: d.path.is_some(),
+            comparing: self.compares.contains_key(&d.id),
         }
+    }
+
+    /// Compare the active tab with `other`: on the right, or on the left when it is the older
+    /// text (the saved file).
+    fn start_compare(&mut self, ctx: &egui::Context, other: Side, other_left: bool) {
+        let d = &self.docs[self.active];
+        let me = Side::new(Source::Tab(d.id.clone()), d.title(), d.text.clone(), d.generation);
+        let (l, r) = if other_left { (other, me) } else { (me, other) };
+        let v = compare::View::new(l, r, self.settings.compare, self.settings.compare_fold, ctx);
+        self.compares.insert(d.id.clone(), v);
+    }
+
+    /// Compare tab `id` with a file (`saved`: its own file on disk, shown on the left).
+    fn compare_with_file(&mut self, ctx: &egui::Context, id: &str, f: &Path, saved: bool) {
+        let Some(i) = self.docs.iter().position(|d| d.id == id) else { return };
+        match std::fs::read(f) {
+            Ok(b) => {
+                let text = crate::doc::decode(&b).text;
+                let name = f
+                    .file_name()
+                    .map_or_else(|| f.display().to_string(), |n| n.to_string_lossy().into_owned());
+                let src = if saved {
+                    Source::Saved(f.to_path_buf())
+                } else {
+                    Source::File(f.to_path_buf())
+                };
+                self.activate(i);
+                self.start_compare(ctx, Side::new(src, name, text, 0), saved);
+            }
+            Err(e) => self.error = Some(tr!("err.open", p = f.display(), e = e)),
+        }
+    }
+
+    /// The clipboard text asked for by "Compare with clipboard" came (or did not).
+    fn poll_clipboard(&mut self, ctx: &egui::Context) {
+        let Some((id, since)) = &self.clip_wait else { return };
+        if let Some(t) = self.clip_text.take() {
+            let id = id.clone();
+            self.clip_wait = None;
+            if let Some(i) = self.docs.iter().position(|d| d.id == id) {
+                self.activate(i);
+                self.start_compare(ctx, Side::new(Source::Clipboard, String::new(), t, 0), false);
+            }
+        } else if since.elapsed() > Duration::from_millis(1500) {
+            self.clip_wait = None;
+            self.error = Some(tr!("err.clipboard"));
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    /// What the compare view asked for.
+    fn compare_requests(&mut self, ctx: &egui::Context, reqs: Vec<Request>) {
+        let id = self.docs[self.active].id.clone();
+        for r in reqs {
+            match r {
+                Request::Close => {
+                    self.compares.remove(&id);
+                    self.focus_editor = true;
+                    self.scroll_to_cursor = true;
+                }
+                Request::Again => {
+                    if let Some(v) = self.compares.get_mut(&id) {
+                        v.again(&self.docs, ctx);
+                    }
+                }
+                Request::Remember(o, f) => {
+                    if (self.settings.compare, self.settings.compare_fold) != (o, f) {
+                        self.settings.compare = o;
+                        self.settings.compare_fold = f;
+                        self.settings.save();
+                    }
+                }
+                // that line in its tab: the comparison of that tab closes to show its editor
+                Request::GoTo { tab, line } => {
+                    let Some(i) = self.docs.iter().position(|d| d.id == tab) else { continue };
+                    self.compares.remove(&tab);
+                    self.activate(i);
+                    let t = &self.docs[i].text;
+                    let b = if line == 0 {
+                        0
+                    } else {
+                        t.match_indices('\n').nth(line - 1).map_or(t.len(), |(k, _)| k + 1)
+                    };
+                    let c = char_of(t, b);
+                    self.set_cursor = Some((c, c));
+                    self.docs[i].cursor = (c, c);
+                    self.scroll_to_cursor = true;
+                    self.focus_editor = true;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn list_escape(ctx: &egui::Context, out: &mut Vec<Action>) {
+    if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        out.push(Action::CloseCompare);
     }
 }
 
@@ -1053,6 +1232,15 @@ impl eframe::App for App {
             t.inject(raw);
         }
         raw.events.append(&mut self.inject);
+        if self.clip_wait.is_some() {
+            raw.events.retain(|e| match e {
+                Event::Paste(t) => {
+                    self.clip_text = Some(t.clone());
+                    false
+                }
+                _ => true,
+            });
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
@@ -1110,6 +1298,7 @@ impl eframe::App for App {
         self.handle_drops(&ctx);
         self.window = w11ui::filechooser::WindowRef::from_frame(frame);
         self.poll_file_dialog(&ctx);
+        self.poll_clipboard(&ctx);
         for a in std::mem::take(&mut self.pending) {
             self.run(&ctx, a);
         }
@@ -1126,19 +1315,35 @@ impl eframe::App for App {
             self.status_bar(ui, &mut out);
         }
         let (bg, fg) = self.editor_colors(ui.visuals());
+        let cmp_id = self.docs[self.active].id.clone();
+        let mut reqs = vec![];
+        if let Some(v) = self.compares.get_mut(&cmp_id) {
+            v.sync(&self.docs, &ctx);
+            compare::bar(ui, v, &mut reqs);
+        }
+        let comparing = self.compares.contains_key(&cmp_id);
+        let font = self.editor_font();
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(bg)
                     // pane inset 12 (the scrollbar keeps the right edge)
-                    .inner_margin(egui::Margin {
-                        left: w11ui::tokens::INSET_PANE,
-                        right: 2,
-                        top: w11ui::tokens::INSET_PANE,
-                        bottom: 0,
+                    .inner_margin(if comparing {
+                        egui::Margin::ZERO
+                    } else {
+                        egui::Margin {
+                            left: w11ui::tokens::INSET_PANE,
+                            right: 2,
+                            top: w11ui::tokens::INSET_PANE,
+                            bottom: 0,
+                        }
                     }),
             )
             .show(ui, |ui| {
+                if let Some(v) = self.compares.get_mut(&cmp_id) {
+                    compare::body(ui, v, &font, bg, fg, &mut reqs);
+                    return;
+                }
                 // chosen colors: the text, line numbers and cursor follow the text color
                 if self.settings.bg.is_some() || self.settings.fg.is_some() {
                     let v = ui.visuals_mut();
@@ -1149,6 +1354,7 @@ impl eframe::App for App {
                 }
                 self.editor(ui)
             });
+        self.compare_requests(&ctx, reqs);
         self.find_box(&ctx);
         self.modals(&ctx);
         self.pending.extend(out);

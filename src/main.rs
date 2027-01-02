@@ -6,6 +6,7 @@ macro_rules! tr {
 }
 
 mod app;
+mod compare;
 mod dialogs;
 mod doc;
 mod editor;
@@ -13,6 +14,7 @@ mod find;
 mod menu;
 mod session;
 mod settings;
+mod textdiff;
 mod tile;
 
 /// Started by "New window": begin with an empty tab, do not take over other sessions.

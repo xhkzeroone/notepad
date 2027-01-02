@@ -23,6 +23,9 @@ pub struct Settings {
     /// Background and text of the editor (sRGB); `None` = the theme's.
     pub bg: Option<[u8; 3]>,
     pub fg: Option<[u8; 3]>,
+    /// What the next comparison ignores, and whether it shows only the differences.
+    pub compare: crate::textdiff::Options,
+    pub compare_fold: bool,
 }
 
 impl Default for Settings {
@@ -38,6 +41,8 @@ impl Default for Settings {
             line_numbers: false,
             bg: None,
             fg: None,
+            compare: Default::default(),
+            compare_fold: false,
         }
     }
 }

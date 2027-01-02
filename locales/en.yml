@@ -7,8 +7,16 @@ menu:
   file: _File
   edit: _Edit
   view: _View
+  compare: _Compare
   language: Language
 act:
+  compare_tab: Compare with tab
+  compare_saved: Compare with saved file
+  compare_clipboard: Compare with clipboard
+  compare_file: Compare with file…
+  next_diff: Next difference
+  prev_diff: Previous difference
+  close_compare: Close comparison
   new_tab: New tab
   new_window: New window
   open: Open
@@ -76,6 +84,7 @@ dlg:
   ok: OK
   cancel: Cancel
 err:
+  clipboard: "The clipboard has no text"
   open: "Cannot open %{p}: %{e}"
   save: "Cannot save %{p}: %{e}"
 conflict:
@@ -84,3 +93,29 @@ conflict:
   keep: Keep my version
 tile:
   unsaved: "%{name} (not saved)"
+cmp:
+  comparing: Comparing…
+  equal: The texts are the same
+  added: "%{n} added"
+  removed: "%{n} removed"
+  changed: "%{n} changed"
+  moved: "%{n} moved"
+  rough: Rough
+  rough_tip: The texts are very large or very different; the comparison stopped refining after a few seconds.
+  position: "%{k} of %{n}"
+  fold: Only differences
+  options: Ignore
+  ignore_case: Case
+  ignore_spaces: Spaces at the ends and runs of spaces
+  ignore_empty: Empty lines
+  detect_moves: Find moved lines
+  close: Close comparison (Esc)
+  swap: Swap sides
+  again: Compare again
+  next: Next difference (F7)
+  prev: Previous difference (Shift+F7)
+  saved: "%{name} (saved)"
+  clipboard: Clipboard
+  folded: "%{n} lines the same"
+  unfold: Show these lines
+  goto_tip: Double-click to go to this line

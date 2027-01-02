@@ -40,6 +40,14 @@ pub enum Action {
     SetLanguage(usize),
     NextTab,
     PrevTab,
+    /// Compare the tab with tab `i`.
+    CompareTab(usize),
+    CompareSaved,
+    CompareClipboard,
+    CompareFile,
+    NextDiff,
+    PrevDiff,
+    CloseCompare,
 }
 
 pub struct MenuState {
@@ -51,6 +59,10 @@ pub struct MenuState {
     pub eol: Eol,
     pub encoding: Encoding,
     pub lang: String,
+    /// Other tabs (index, title), for "Compare with tab".
+    pub other_tabs: Vec<(usize, String)>,
+    pub has_file: bool,
+    pub comparing: bool,
 }
 
 /// One entry of the File / Edit / View menus.
@@ -101,6 +113,7 @@ pub fn keys_text(keys: &[&str]) -> String {
     keys.iter()
         .map(|k| match *k {
             "Control" => "Ctrl".to_string(),
+            "Escape" => "Esc".to_string(),
             k if k.len() == 1 => k.to_uppercase(),
             k => k.to_string(),
         })
@@ -237,10 +250,36 @@ pub fn build(st: &MenuState) -> Vec<(String, Vec<Entry>)> {
             children: langs,
         },
     ];
+    let tabs: Vec<Entry> = st
+        .other_tabs
+        .iter()
+        .map(|(i, t)| item(t.clone(), CompareTab(*i), &[], ""))
+        .collect();
+    let mut compare = vec![];
+    if tabs.is_empty() {
+        compare.push(item(tr!("act.compare_tab"), CompareTab(usize::MAX), &[], "").enabled(false));
+    } else {
+        compare.push(Entry::Sub {
+            label: tr!("act.compare_tab"),
+            children: tabs,
+        });
+    }
+    compare.extend([
+        item(tr!("act.compare_saved"), CompareSaved, &["Alt", "d"], "document-revert")
+            .enabled(st.has_file),
+        item(tr!("act.compare_clipboard"), CompareClipboard, &[], "edit-paste"),
+        item(tr!("act.compare_file"), CompareFile, &[], "document-open"),
+        Entry::Sep,
+        item(tr!("act.next_diff"), NextDiff, &["F7"], "go-down").enabled(st.comparing),
+        item(tr!("act.prev_diff"), PrevDiff, &["Shift", "F7"], "go-up").enabled(st.comparing),
+        item(tr!("act.close_compare"), CloseCompare, &["Escape"], "window-close")
+            .enabled(st.comparing),
+    ]);
     vec![
         (tr!("menu.file"), file),
         (tr!("menu.edit"), edit),
         (tr!("menu.view"), view),
+        (tr!("menu.compare"), compare),
     ]
 }
 

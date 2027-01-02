@@ -10,6 +10,8 @@ pub enum Kind {
     Open,
     /// Save As for tab `id`.
     SaveAs(String),
+    /// A file to compare tab `id` with.
+    CompareWith(String),
 }
 
 pub struct Pending {
@@ -46,6 +48,7 @@ pub fn spawn(
     let fc = match kind {
         Kind::SaveAs(_) => FileChooser::save().path(start),
         Kind::Open => FileChooser::open().multiple(true).directory(start),
+        Kind::CompareWith(_) => FileChooser::open().directory(start),
     };
     let fc = fc.title(title).filters(filters()).remember("notepad");
     Pending {
