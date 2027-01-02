@@ -1210,8 +1210,9 @@ impl App {
         let d = &self.docs[self.active];
         let choice = self.syn_choice.get(&d.id).cloned().unwrap_or_default();
         // the first line decides only for files without a known name (cheap to look at)
-        let head = &d.text[..d.text.len().min(400)];
-        let head = &head[..(0..=head.len()).rev().find(|&i| head.is_char_boundary(i)).unwrap_or(0)];
+        // 400 bytes, cut back to a char boundary first: slicing at 400 panics inside 'ủ'
+        let end = (0..=d.text.len().min(400)).rev().find(|&i| d.text.is_char_boundary(i)).unwrap_or(0);
+        let head = &d.text[..end];
         crate::syntax::resolve(&choice, d.path.as_deref(), head)
     }
 
