@@ -15,6 +15,7 @@ mod highlight;
 mod menu;
 mod session;
 mod settings;
+mod syntax;
 mod textdiff;
 mod tile;
 

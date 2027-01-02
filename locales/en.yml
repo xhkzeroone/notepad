@@ -136,3 +136,7 @@ about:
   version: "Version %{v}"
   desc: Windows 11 style Notepad with tabs, compare and highlighting.
   license: GPL-3.0-or-later
+syn:
+  menu: Syntax colors
+  auto: From the file type
+  plain: Plain text

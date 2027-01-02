@@ -54,6 +54,8 @@ pub enum Action {
     ClearMarks,
     ToggleSmartHighlight,
     About,
+    /// Syntax colors of the tab: 0 from the file, 1 none, 2 + i language `i` of the list.
+    SetSyntax(usize),
 }
 
 pub struct MenuState {
@@ -74,6 +76,25 @@ pub struct MenuState {
     /// Colors in use in this tab.
     pub marked: [bool; 5],
     pub smart_highlight: bool,
+    /// What the tab is colored as (see `Action::SetSyntax`).
+    pub syntax: usize,
+}
+
+/// View › Syntax colors (also the status bar's menu).
+pub fn syntax_entries(st: &MenuState) -> Vec<Entry> {
+    use Action::*;
+    let mut v = vec![
+        item(tr!("syn.auto"), SetSyntax(0), &[], "").checked(st.syntax == 0),
+        item(tr!("syn.plain"), SetSyntax(1), &[], "").checked(st.syntax == 1),
+        Entry::Sep,
+    ];
+    v.extend(
+        crate::syntax::names()
+            .iter()
+            .enumerate()
+            .map(|(i, n)| item(n.clone(), SetSyntax(i + 2), &[], "").checked(st.syntax == i + 2)),
+    );
+    v
 }
 
 /// "Mark all" and "Clear marks" submenus (Edit menu, and the editor's right-click menu).
@@ -288,6 +309,10 @@ pub fn build(st: &MenuState) -> Vec<(String, Vec<Entry>)> {
         item(tr!("act.word_wrap"), ToggleWordWrap, &[], "").checked(st.word_wrap),
         item(tr!("act.line_numbers"), ToggleLineNumbers, &[], "").checked(st.line_numbers),
         Entry::Sep,
+        Entry::Sub {
+            label: tr!("syn.menu"),
+            children: syntax_entries(st),
+        },
         Entry::Sub {
             label: tr!("act.line_endings"),
             children: eol,

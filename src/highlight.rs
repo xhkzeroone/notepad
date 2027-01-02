@@ -179,33 +179,58 @@ impl Look<'_> {
     }
 }
 
-/// The editor's text laid out with the highlighted ranges as backgrounds.
+/// The editor's text laid out: syntax colors (`fg`: color, italic) and the highlighted
+/// ranges as backgrounds (`bg`). Both in order and not overlapping among themselves.
 pub fn job(
     text: &str,
-    spans: &[(Range<usize>, Color32)],
+    fg: &[crate::syntax::Span],
+    bg: &[(Range<usize>, Color32)],
     font: &FontId,
     color: Color32,
     wrap_width: f32,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     let plain = TextFormat::simple(font.clone(), color);
+    // cut the text where either kind of run starts or ends
+    let (mut fi, mut bi) = (0, 0);
     let mut at = 0;
-    for (r, bg) in spans {
-        if r.start > at {
-            job.append(&text[at..r.start], 0.0, plain.clone());
+    while at < text.len() {
+        while fi < fg.len() && fg[fi].0.end <= at {
+            fi += 1;
         }
-        job.append(
-            &text[r.clone()],
-            0.0,
-            TextFormat {
-                background: *bg,
-                ..plain.clone()
-            },
-        );
-        at = r.end;
+        while bi < bg.len() && bg[bi].0.end <= at {
+            bi += 1;
+        }
+        let f = fg.get(fi).filter(|f| f.0.start <= at);
+        let b = bg.get(bi).filter(|b| b.0.start <= at);
+        let mut end = text.len();
+        for r in [
+            f.map(|f| f.0.end),
+            b.map(|b| b.0.end),
+            fg.get(fi).map(|f| f.0.start).filter(|&s| s > at),
+            bg.get(bi).map(|b| b.0.start).filter(|&s| s > at),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            end = end.min(r);
+        }
+        while !text.is_char_boundary(end) {
+            end += 1;
+        }
+        let mut fmt = plain.clone();
+        if let Some((_, c, italics)) = f {
+            fmt.color = *c;
+            fmt.italics = *italics;
+        }
+        if let Some((_, c)) = b {
+            fmt.background = *c;
+        }
+        job.append(&text[at..end], 0.0, fmt);
+        at = end;
     }
-    if at < text.len() || text.is_empty() {
-        job.append(&text[at..], 0.0, plain);
+    if text.is_empty() {
+        job.append("", 0.0, plain);
     }
     job.wrap.max_width = wrap_width;
     job
@@ -282,7 +307,20 @@ mod tests {
         let s = look.spans("ab ab");
         assert_eq!(s.len(), 2);
         assert!(s.iter().all(|(_, c)| *c == mark_color(1, true)));
-        let j = job("ab ab", &s, &FontId::monospace(12.0), Color32::WHITE, f32::INFINITY);
+        let j = job("ab ab", &[], &s, &FontId::monospace(12.0), Color32::WHITE, f32::INFINITY);
         assert_eq!(j.text, "ab ab");
+        // colors and backgrounds cut into each other
+        let fg = vec![(1..4, Color32::RED, false)];
+        let j = job("ab ab", &fg, &s, &FontId::monospace(12.0), Color32::WHITE, f32::INFINITY);
+        assert_eq!(j.text, "ab ab");
+        let parts: Vec<_> = j.sections.iter().map(|x| (x.byte_range.start.0..x.byte_range.end.0, x.format.color, x.format.background)).collect();
+        let bg = mark_color(1, true);
+        assert_eq!(parts, vec![
+            (0..1, Color32::WHITE, bg),
+            (1..2, Color32::RED, bg),
+            (2..3, Color32::RED, Color32::TRANSPARENT),
+            (3..4, Color32::RED, bg),
+            (4..5, Color32::WHITE, bg),
+        ]);
     }
 }

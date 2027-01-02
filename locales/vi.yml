@@ -136,3 +136,7 @@ about:
   version: "Phiên bản %{v}"
   desc: Notepad kiểu Windows 11, có tab, so sánh và tô chữ.
   license: GPL-3.0-or-later
+syn:
+  menu: Tô màu cú pháp
+  auto: Theo loại tệp
+  plain: Văn bản thường

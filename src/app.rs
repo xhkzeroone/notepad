@@ -94,6 +94,9 @@ pub struct App {
     /// Places highlighted, for the map by the scroll bar: cached for (tab, generation, what).
     hl_map: Option<(HlKey, Vec<(f32, Option<usize>)>)>,
     about: bool,
+    /// Syntax colors chosen for a tab (by id; not there = from the file name).
+    syn_choice: HashMap<String, crate::syntax::Choice>,
+    syn_cache: HashMap<String, crate::syntax::Cache>,
     select_all_pending: bool,
     save_all_running: bool,
     error: Option<String>,
@@ -156,6 +159,7 @@ impl App {
                 None
             }
         };
+        crate::syntax::warm_up(&cc.egui_ctx);
         let mut app = App {
             instance,
             settings,
@@ -190,6 +194,8 @@ impl App {
             marks: HashMap::new(),
             hl_map: None,
             about: false,
+            syn_choice: HashMap::new(),
+            syn_cache: HashMap::new(),
             select_all_pending: false,
             save_all_running: false,
             error: None,
@@ -317,6 +323,7 @@ impl App {
         let d = self.docs.remove(i);
         self.compares.remove(&d.id);
         self.marks.remove(&d.id);
+        self.syn_cache.remove(&d.id);
         if !d.is_pristine() {
             self.closed.push(d);
             let n = self.closed.len();
@@ -1015,6 +1022,23 @@ impl App {
                 self.settings.save();
             }
             About => self.about = true,
+            SetSyntax(k) => {
+                use crate::syntax::Choice;
+                let c = match k {
+                    0 => Choice::Auto,
+                    1 => Choice::Plain,
+                    k => match crate::syntax::names().get(k - 2) {
+                        Some(n) => Choice::Named(n.clone()),
+                        None => Choice::Auto,
+                    },
+                };
+                let id = self.docs[self.active].id.clone();
+                if c == Choice::Auto {
+                    self.syn_choice.remove(&id);
+                } else {
+                    self.syn_choice.insert(id, c);
+                }
+            }
             CloseCompare => {
                 let id = self.docs[self.active].id.clone();
                 if self.compares.remove(&id).is_some() {
@@ -1125,7 +1149,25 @@ impl App {
                 m
             },
             smart_highlight: self.settings.smart_highlight,
+            syntax: match self.syn_choice.get(&d.id) {
+                None | Some(crate::syntax::Choice::Auto) => 0,
+                Some(crate::syntax::Choice::Plain) => 1,
+                Some(crate::syntax::Choice::Named(n)) => crate::syntax::names()
+                    .iter()
+                    .position(|x| x == n)
+                    .map_or(0, |i| i + 2),
+            },
         }
+    }
+
+    /// The language the active tab is colored as (`None`: plain text).
+    fn syntax(&self) -> Option<&'static syntect::parsing::SyntaxReference> {
+        let d = &self.docs[self.active];
+        let choice = self.syn_choice.get(&d.id).cloned().unwrap_or_default();
+        // the first line decides only for files without a known name (cheap to look at)
+        let head = &d.text[..d.text.len().min(400)];
+        let head = &head[..(0..=head.len()).rev().find(|&i| head.is_char_boundary(i)).unwrap_or(0)];
+        crate::syntax::resolve(&choice, d.path.as_deref(), head)
     }
 
     /// The text in the editor and the cursor in it (chars): the whole tab, or for a large file
@@ -1610,6 +1652,8 @@ impl App {
         let st = d.stats.clone();
         let (eol, enc) = (d.eol, d.encoding);
         let zoom = d.zoom;
+        let syn_label = crate::syntax::label(self.syntax());
+        let syn_entries = menu::syntax_entries(&self.menu_state());
         w11ui::chrome::status_bar(ui, "status", |ui| {
             // groups 12 apart with a 1 × 16 line between them
             ui.spacing_mut().item_spacing.x = w11ui::tokens::SPACE_12;
@@ -1653,6 +1697,13 @@ impl App {
                             ui.close();
                         }
                     }
+                });
+                w11ui::tokens::vsep(ui);
+                ui.menu_button(small(syn_label), |ui| {
+                    ctxmenu::begin(ui);
+                    egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                        entries_ui(ui, &syn_entries, out);
+                    });
                 });
                 w11ui::tokens::vsep(ui);
                 if ui
@@ -1725,6 +1776,12 @@ impl App {
             .marks
             .get(&self.docs[self.active].id)
             .cloned()
+            .unwrap_or_default();
+        let syn = self.syntax();
+        let dark = ui.visuals().dark_mode;
+        let mut syn_cache = self
+            .syn_cache
+            .remove(&self.docs[self.active].id)
             .unwrap_or_default();
         let look = crate::highlight::Look {
             marks: &marks,
@@ -1859,11 +1916,13 @@ impl App {
         }
         let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
             let width = if wrap { wrap_width } else { f32::INFINITY };
-            let job = if look.is_empty() {
-                LayoutJob::simple(buf.as_str().to_owned(), font.clone(), color, width)
+            let t = buf.as_str();
+            let fg = syn.map(|s| syn_cache.spans(s, t, dark, color));
+            let job = if look.is_empty() && fg.is_none() {
+                LayoutJob::simple(t.to_owned(), font.clone(), color, width)
             } else {
-                let t = buf.as_str();
-                crate::highlight::job(t, &look.spans(t), &font, color, width)
+                let bg = if look.is_empty() { vec![] } else { look.spans(t) };
+                crate::highlight::job(t, fg.as_deref().map_or(&[], |v| v), &bg, &font, color, width)
             };
             ui.fonts_mut(|f| f.layout_job(job))
         };
@@ -2057,6 +2116,10 @@ impl App {
         self.editor_focused = focused;
         self.editor_rect = rect;
         self.pending.extend(ctx_acts);
+        drop(layouter);
+        if syn.is_some() {
+            self.syn_cache.insert(self.docs[self.active].id.clone(), syn_cache);
+        }
         // the selection changed while the text was laid out: tint its word from the next frame
         if self.settings.smart_highlight {
             let now = self.shown_text().and_then(|(t, c)| crate::highlight::selected(t, c));
