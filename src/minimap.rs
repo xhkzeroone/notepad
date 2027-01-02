@@ -66,8 +66,10 @@ impl Geometry {
 /// What is drawn.
 pub struct Src<'a> {
     pub text: &'a str,
-    /// Byte offset of each line of `text`.
+    /// Byte offset of the lines from `first_line` on (at least those drawn, and one more).
     pub starts: &'a [usize],
+    pub first_line: usize,
+    pub total_lines: usize,
     /// Syntax colors, for the bytes from `fg_base` on (the text laid out in the editor).
     pub fg: &'a [Span],
     pub fg_base: usize,
@@ -90,7 +92,7 @@ pub struct Drag {
 
 /// Draw the minimap in `rect`. Returns the first line to scroll to, when clicked or dragged.
 pub fn show(ui: &mut Ui, rect: Rect, src: &Src, view: &View, drag: &mut Drag) -> Option<f32> {
-    let total = src.starts.len().max(1) as f32;
+    let total = src.total_lines.max(1) as f32;
     let h = rect.height();
     let fits = total * LH <= h;
     let vis = view.count.max(1.0);
@@ -112,10 +114,16 @@ pub fn show(ui: &mut Ui, rect: Rect, src: &Src, view: &View, drag: &mut Drag) ->
     let first = map_top.floor() as usize;
     let n = (h / LH).ceil() as usize + 1;
     let cols = WIDTH as usize;
-    for line in first..(first + n).min(src.starts.len()) {
+    for line in first..(first + n).min(src.total_lines) {
         let y = rect.min.y + (line as f32 - map_top) * LH;
-        let s = src.starts[line];
-        let e = src.starts.get(line + 1).map_or(src.text.len(), |&e| e.saturating_sub(1));
+        let Some(&s) = line.checked_sub(src.first_line).and_then(|k| src.starts.get(k)) else {
+            continue;
+        };
+        let e = match src.starts.get(line - src.first_line + 1) {
+            Some(&e) => e.saturating_sub(1),
+            None if line + 1 == src.total_lines => src.text.len(),
+            None => continue,
+        };
         let Some(t) = src.text.get(s..e.max(s)) else { continue };
         draw_line(&p, rect.min.x, y, t, s, src, cols);
     }
@@ -236,8 +244,42 @@ fn col_of(t: &str, b: usize) -> usize {
 /// Byte offset of each line.
 pub fn line_starts(text: &str) -> Vec<usize> {
     std::iter::once(0)
-        .chain(text.bytes().enumerate().filter(|(_, b)| *b == b'\n').map(|(i, _)| i + 1))
+        .chain(memchr::memchr_iter(b'\n', text.as_bytes()).map(|i| i + 1))
         .collect()
+}
+
+/// Lines in a minimap of height `h` around the view: the range of lines it can draw.
+pub fn lines_needed(h: f32, view: &View, total: usize) -> std::ops::Range<usize> {
+    let span = (h / LH).ceil() as usize + 2;
+    let first = view.first.max(0.0) as usize;
+    first.saturating_sub(span).min(total)..(first + view.count.ceil() as usize + span).min(total)
+}
+
+/// Byte offset of lines `want` of `text`, found from a line whose start is known (`at_line`
+/// starts at byte `at_byte`): only the text in between is walked.
+pub fn line_starts_near(text: &str, at_line: usize, at_byte: usize, want: std::ops::Range<usize>) -> Vec<usize> {
+    let b = text.as_bytes();
+    let first = if want.start >= at_line {
+        let k = want.start - at_line;
+        if k == 0 {
+            at_byte
+        } else {
+            match memchr::memchr_iter(b'\n', &b[at_byte..]).nth(k - 1) {
+                Some(i) => at_byte + i + 1,
+                None => return vec![],
+            }
+        }
+    } else {
+        let k = at_line - want.start;
+        memchr::memrchr_iter(b'\n', &b[..at_byte]).nth(k).map_or(0, |i| i + 1)
+    };
+    let mut out = vec![first];
+    out.extend(
+        memchr::memchr_iter(b'\n', &b[first..])
+            .take(want.len())
+            .map(|i| first + i + 1),
+    );
+    out
 }
 
 #[cfg(test)]
@@ -259,5 +301,12 @@ mod tests {
         assert_eq!(g.y_to_line(220.0), 10.0);
         assert_eq!(col_of("\tab", 2), 5);
         assert_eq!(line_starts("a\nbc\n"), vec![0, 2, 5]);
+        let t: String = (0..100).map(|i| format!("{i}\n")).collect();
+        let all = line_starts(&t);
+        for (at, want) in [(50, 10..20), (50, 60..70), (50, 50..52), (0, 0..5), (99, 95..101)] {
+            let got = line_starts_near(&t, at, all[at], want.clone());
+            let end = (want.end + 1).min(all.len());
+            assert_eq!(got, all[want.start..end], "{at} {want:?}");
+        }
     }
 }

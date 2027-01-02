@@ -11,6 +11,7 @@ name = "notepad"
 path = "src/main.rs"
 
 [dependencies]
+memchr = "2"
 syntect = { version = "5.3", default-features = false, features = ["default-fancy"] }
 w11ui = { path = "w11ui" }
 eframe = "0.38.1"

@@ -53,6 +53,41 @@ pub struct Decoded {
     pub eol: Eol,
 }
 
+/// [`decode`] taking the bytes: a UTF-8 file becomes the text without a copy.
+pub fn decode_owned(mut bytes: Vec<u8>) -> Decoded {
+    let bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+    if !bom && (bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF])) {
+        return decode(&bytes);
+    }
+    if bom {
+        bytes.drain(..3);
+    }
+    let text = match String::from_utf8(bytes) {
+        Ok(t) => t,
+        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+    };
+    let encoding = if bom { Encoding::Utf8Bom } else { Encoding::Utf8 };
+    finish(text, encoding)
+}
+
+fn finish(text: String, encoding: Encoding) -> Decoded {
+    let b = text.as_bytes();
+    let eol = match memchr::memchr(b'\n', b) {
+        Some(i) if i > 0 && b[i - 1] == b'\r' => Eol::Crlf,
+        _ => Eol::Lf,
+    };
+    let text = if memchr::memchr(b'\r', b).is_some() {
+        text.replace("\r\n", "\n")
+    } else {
+        text
+    };
+    Decoded {
+        text,
+        encoding,
+        eol,
+    }
+}
+
 pub fn decode(bytes: &[u8]) -> Decoded {
     let (text, encoding) = if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         (
@@ -66,20 +101,7 @@ pub fn decode(bytes: &[u8]) -> Decoded {
     } else {
         (String::from_utf8_lossy(bytes).into_owned(), Encoding::Utf8)
     };
-    let eol = match text.find('\n') {
-        Some(i) if i > 0 && text.as_bytes()[i - 1] == b'\r' => Eol::Crlf,
-        _ => Eol::Lf,
-    };
-    let text = if text.contains('\r') {
-        text.replace("\r\n", "\n")
-    } else {
-        text
-    };
-    Decoded {
-        text,
-        encoding,
-        eol,
-    }
+    finish(text, encoding)
 }
 
 fn utf16(b: &[u8], f: fn([u8; 2]) -> u16) -> String {
@@ -234,7 +256,7 @@ impl Doc {
 
     pub fn open(path: &Path) -> std::io::Result<Self> {
         let bytes = std::fs::read(path)?;
-        let d = decode(&bytes);
+        let d = decode_owned(bytes);
         let mut doc = Doc::empty(0);
         doc.path = Some(path.to_path_buf());
         doc.text = d.text;
@@ -282,22 +304,17 @@ impl Doc {
             return;
         }
         if self.chars_gen != Some(self.generation) {
-            self.stats.chars = self.text.chars().count();
+            self.stats.chars = count_chars(&self.text);
             self.chars_gen = Some(self.generation);
         }
         let (c, a) = self.cursor;
         let (lo, hi) = (c.min(a), c.max(a));
         // walk only up to the cursor
-        let mut line = 1;
-        let mut col = 1;
-        for ch in self.text.chars().take(c) {
-            if ch == '\n' {
-                line += 1;
-                col = 1;
-            } else {
-                col += 1;
-            }
-        }
+        let b = byte_of(&self.text, c);
+        let before = &self.text.as_bytes()[..b];
+        let line = memchr::memchr_iter(b'\n', before).count() + 1;
+        let ls = memchr::memrchr(b'\n', before).map_or(0, |i| i + 1);
+        let col = count_chars_bytes(&before[ls..]) + 1;
         self.stats = Stats {
             key,
             chars: self.stats.chars,
@@ -311,7 +328,7 @@ impl Doc {
         if self.chars_gen == Some(self.generation) {
             self.stats.chars
         } else {
-            self.text.chars().count()
+            count_chars(&self.text)
         }
     }
 
@@ -332,14 +349,58 @@ impl Doc {
     }
 }
 
+/// Characters in `b` (UTF-8): the bytes that do not continue a character. Counted in blocks
+/// the compiler vectorizes: much faster than walking `chars()` on a large text.
+pub fn count_chars_bytes(b: &[u8]) -> usize {
+    // 8 bytes at a time: a continuation byte is 10xxxxxx (bit 7 set, bit 6 clear)
+    const HI: u64 = 0x8080_8080_8080_8080;
+    let mut chunks = b.chunks_exact(8);
+    let mut cont = 0usize;
+    for c in &mut chunks {
+        let w = u64::from_le_bytes(c.try_into().unwrap());
+        cont += (w & !(w << 1) & HI).count_ones() as usize;
+    }
+    cont += chunks
+        .remainder()
+        .iter()
+        .filter(|&&x| x & 0xC0 == 0x80)
+        .count();
+    b.len() - cont
+}
+
+pub fn count_chars(s: &str) -> usize {
+    s.chars().count()
+}
+
 /// Byte offset of char index `c` in `s`.
 pub fn byte_of(s: &str, c: usize) -> usize {
-    s.char_indices().nth(c).map_or(s.len(), |(b, _)| b)
+    const BLOCK: usize = 4096;
+    let b = s.as_bytes();
+    let (mut at, mut left) = (0, c);
+    // whole blocks first
+    while at + BLOCK <= b.len() {
+        let n = count_chars_bytes(&b[at..at + BLOCK]);
+        if n > left {
+            break;
+        }
+        left -= n;
+        at += BLOCK;
+    }
+    // the block may start inside a character counted in the block before: step back to its
+    // start, which then comes first again
+    let mut left = left;
+    if !s.is_char_boundary(at) {
+        while !s.is_char_boundary(at) {
+            at -= 1;
+        }
+        left += 1;
+    }
+    s[at..].char_indices().nth(left).map_or(s.len(), |(i, _)| at + i)
 }
 
 /// Char index of byte offset `b` in `s`.
 pub fn char_of(s: &str, b: usize) -> usize {
-    s[..b.min(s.len())].chars().count()
+    count_chars_bytes(&s.as_bytes()[..b.min(s.len())])
 }
 
 /// Modification time of a file as (seconds, nanoseconds) since the epoch.
@@ -348,3 +409,51 @@ pub fn mtime(p: &Path) -> Option<(u64, u32)> {
     let d = t.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some((d.as_secs(), d.subsec_nanos()))
 }
+
+#[cfg(test)]
+mod fast_tests {
+    use super::*;
+
+    #[test]
+    fn byte_of_and_char_of_match_the_slow_way() {
+        // multi-byte characters across the 4096-byte blocks
+        let mut s = String::new();
+        for i in 0..6000 {
+            s.push_str(["a", "é", "đường", "😀", "\n"][i % 5]);
+        }
+        let n = s.chars().count();
+        assert_eq!(count_chars(&s), n);
+        for c in (0..=n).step_by(37).chain([n - 1, n, n + 5]) {
+            let slow = s.char_indices().nth(c).map_or(s.len(), |(b, _)| b);
+            assert_eq!(byte_of(&s, c), slow, "char {c}");
+            if c <= n {
+                assert_eq!(char_of(&s, slow), c.min(n));
+            }
+        }
+        let d = decode_owned("x\r\ny".as_bytes().to_vec());
+        assert_eq!((d.text.as_str(), d.eol), ("x\ny", Eol::Crlf));
+        let d = decode_owned([&[0xEF, 0xBB, 0xBF][..], "ok".as_bytes()].concat());
+        assert_eq!((d.text.as_str(), d.encoding), ("ok", Encoding::Utf8Bom));
+        assert_eq!(decode_owned(vec![b'a', 0xFF]).text, "a\u{FFFD}");
+    }
+}
+
+#[cfg(test)]
+mod count_bench {
+    #[test]
+    #[ignore]
+    fn speed() {
+        let s: String = (0..4_000_000).map(|i| format!("dòng {i} text\n")).collect();
+        let t = std::time::Instant::now();
+        let a = super::count_chars_bytes(s.as_bytes());
+        eprintln!("swar {:?}", t.elapsed());
+        let t = std::time::Instant::now();
+        let b = s.chars().count();
+        eprintln!("std {:?} ({} MB)", t.elapsed(), s.len() >> 20);
+        assert_eq!(a, b);
+        let t = std::time::Instant::now();
+        let n = memchr::memchr_iter(b'\n', s.as_bytes()).count();
+        eprintln!("memchr lines {:?} {n}", t.elapsed());
+    }
+}
+

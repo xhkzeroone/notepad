@@ -1474,7 +1474,16 @@ impl eframe::App for App {
         }
 
         // Periodic session save (on a background thread) when something changed
-        let every = self.settings.backup_every();
+        let mut every = self.settings.backup_every();
+        // a backup copies the text of each tab changed since the last one: for a very large
+        // text not more often than every 30 s (the copy stalls the window for a moment)
+        if self
+            .docs
+            .iter()
+            .any(|d| d.session_gen != d.generation && d.text.len() > 8 << 20)
+        {
+            every = every.max(Duration::from_secs(30));
+        }
         if self.needs_session_write() && self.last_autosave.elapsed() >= every && !self.closing {
             self.save_session();
         }
@@ -1898,10 +1907,10 @@ impl App {
                 d.cursor = (p, s);
                 w.parked = false;
                 if self.select_all_pending {
-                    *w = crate::editor::Win::place(d, 0, true, w.row_h);
+                    *w = w.moved(d, 0, true, w.row_h);
                 } else if !w.contains_char(p) || (w.all && p == s) {
                     let line = crate::editor::line_of_char(&d.text, p);
-                    *w = crate::editor::Win::place(d, line, false, w.row_h);
+                    *w = w.moved(d, line, false, w.row_h);
                 }
                 set_local = Some((
                     p.saturating_sub(w.start_char).min(w.chars),
@@ -2149,7 +2158,7 @@ impl App {
                 rect = ui.clip_rect();
             });
         if let (Some(line), Some(w)) = (rewindow, self.win.as_mut()) {
-            *w = crate::editor::Win::place(d, line, false, w.row_h);
+            *w = w.moved(d, line, false, w.row_h);
             // keep the cursor where it was in the document
             if w.contains_char(d.cursor.0) && w.contains_char(d.cursor.1) {
                 self.set_cursor = Some(d.cursor);
@@ -2171,46 +2180,52 @@ impl App {
         drop(layouter);
         if minimap {
             let d = &self.docs[self.active];
-            // line starts of the whole text: again after an edit (a very large text at most
-            // once a second)
-            let stale = match &self.mm_lines {
-                Some((id, g, t, _)) => {
-                    *id != d.id
-                        || (*g != d.generation
-                            && (d.text.len() < 4 << 20 || t.elapsed() > Duration::from_secs(1)))
-                }
-                None => true,
+            let inner = sout.inner_rect;
+            let first = geo.y_to_line(o.y);
+            let view = crate::minimap::View {
+                first,
+                count: geo.y_to_line(o.y + inner.height()) - first,
             };
-            if stale {
-                self.mm_lines = Some((
-                    d.id.clone(),
-                    d.generation,
-                    Instant::now(),
-                    crate::minimap::line_starts(&d.text),
-                ));
-            }
-            let starts = &self.mm_lines.as_ref().unwrap().3;
+            // line starts: of the whole text (again after an edit), or for a large file of the
+            // lines around the view only, found from the window
+            let win = self.win.as_ref().filter(|w| w.doc_id == d.id && w.synced == d.generation);
+            let (starts, first_line, total_lines) = match win {
+                Some(w) => {
+                    let want = crate::minimap::lines_needed(inner.height(), &view, w.total_lines);
+                    let s = crate::minimap::line_starts_near(&d.text, w.start_line, w.start_byte, want.clone());
+                    (s, want.start, w.total_lines)
+                }
+                None => {
+                    if self.mm_lines.as_ref().is_none_or(|(id, g, _, _)| *id != d.id || *g != d.generation) {
+                        self.mm_lines = Some((
+                            d.id.clone(),
+                            d.generation,
+                            Instant::now(),
+                            crate::minimap::line_starts(&d.text),
+                        ));
+                    }
+                    let s = self.mm_lines.as_ref().unwrap().3.clone();
+                    let n = s.len();
+                    (s, 0, n)
+                }
+            };
             let fg = if syn.is_some() { syn_cache.last() } else { Default::default() };
             let fg_base = self.win.as_ref().filter(|w| w.doc_id == d.id).map_or(0, |w| w.start_byte);
             let src = crate::minimap::Src {
                 text: &d.text,
-                starts,
+                starts: &starts,
+                first_line,
+                total_lines,
                 fg: &fg,
                 fg_base,
                 look: &look,
                 text_color: color,
                 bg: ed_bg,
             };
-            let inner = sout.inner_rect;
             let map_r = Rect::from_min_max(
                 egui::pos2(inner.max.x - crate::minimap::RIGHT - crate::minimap::WIDTH, inner.min.y),
                 egui::pos2(inner.max.x - crate::minimap::RIGHT, inner.max.y),
             );
-            let first = geo.y_to_line(o.y);
-            let view = crate::minimap::View {
-                first,
-                count: geo.y_to_line(o.y + inner.height()) - first,
-            };
             if let Some(line) = crate::minimap::show(ui, map_r, &src, &view, &mut self.mm_drag) {
                 self.mm_scroll = Some(geo.line_to_y(line));
                 ctx.request_repaint();

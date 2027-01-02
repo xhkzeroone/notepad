@@ -49,44 +49,91 @@ fn line_start(text: &str, line: usize) -> usize {
     if line == 0 {
         return 0;
     }
-    text.bytes()
-        .enumerate()
-        .filter(|(_, b)| *b == b'\n')
+    memchr::memchr_iter(b'\n', text.as_bytes())
         .nth(line - 1)
-        .map_or(text.len(), |(i, _)| i + 1)
+        .map_or(text.len(), |i| i + 1)
 }
 
 pub fn count_lines(text: &str) -> usize {
-    text.bytes().filter(|b| *b == b'\n').count() + 1
+    memchr::memchr_iter(b'\n', text.as_bytes()).count() + 1
 }
 
 /// 0-based line of char index `c`.
 pub fn line_of_char(text: &str, c: usize) -> usize {
-    text.chars().take(c).filter(|ch| *ch == '\n').count()
+    let b = crate::doc::byte_of(text, c);
+    memchr::memchr_iter(b'\n', &text.as_bytes()[..b]).count()
+}
+
+/// First and last line of a window centred on `center` in a text of `total` lines.
+fn lines_of(total: usize, center: usize, all: bool) -> (usize, usize) {
+    let last = total - 1;
+    if all {
+        return (0, last);
+    }
+    let mut start = center.saturating_sub(WIN_LINES / 2).min(last);
+    let end = (start + WIN_LINES).min(last);
+    if end - start < WIN_LINES {
+        start = end.saturating_sub(WIN_LINES);
+    }
+    (start, end)
 }
 
 impl Win {
     /// Window centred on `center` (0-based line). `all` = the whole document.
     pub fn place(d: &Doc, center: usize, all: bool, row_h: f32) -> Win {
         let total = count_lines(&d.text);
-        let last = total - 1;
-        let (start_line, end_line) = if all {
-            (0, last)
-        } else {
-            let mut start = center.saturating_sub(WIN_LINES / 2).min(last);
-            let end = (start + WIN_LINES).min(last);
-            if end - start < WIN_LINES {
-                start = end.saturating_sub(WIN_LINES);
-            }
-            (start, end)
-        };
+        let (start_line, end_line) = lines_of(total, center, all);
         let start_byte = line_start(&d.text, start_line);
+        let start_char = crate::doc::char_of(&d.text, start_byte);
+        let total_chars = d.stats_chars();
+        Self::build(d, total, total_chars, start_line, end_line, start_byte, start_char, row_h, all)
+    }
+
+    /// Like [`Win::place`], but found from this window (same document, not edited since):
+    /// only the text between the two windows is walked, not the whole document.
+    pub fn moved(&self, d: &Doc, center: usize, all: bool, row_h: f32) -> Win {
+        if self.doc_id != d.id || self.synced != d.generation {
+            return Self::place(d, center, all, row_h);
+        }
+        let total = self.total_lines;
+        let total_chars = self.start_char + self.chars + self.chars_after;
+        let (start_line, end_line) = lines_of(total, center, all);
+        let b = d.text.as_bytes();
+        let (start_byte, start_char) = if start_line >= self.start_line {
+            let sb = self.start_byte
+                + line_start(&d.text[self.start_byte..], start_line - self.start_line);
+            (sb, self.start_char + crate::doc::count_chars_bytes(&b[self.start_byte..sb]))
+        } else {
+            // back k lines: after the (k + 1)-th line end before this window
+            let k = self.start_line - start_line;
+            let sb = memchr::memrchr_iter(b'\n', &b[..self.start_byte])
+                .nth(k)
+                .map_or(0, |i| i + 1);
+            (sb, self.start_char - crate::doc::count_chars_bytes(&b[sb..self.start_byte]))
+        };
+        Self::build(d, total, total_chars, start_line, end_line, start_byte, start_char, row_h, all)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        d: &Doc,
+        total: usize,
+        total_chars: usize,
+        start_line: usize,
+        end_line: usize,
+        start_byte: usize,
+        start_char: usize,
+        row_h: f32,
+        all: bool,
+    ) -> Win {
+        let last = total - 1;
         let end_byte = if end_line >= last {
             d.text.len()
         } else {
             start_byte + line_start(&d.text[start_byte..], end_line - start_line)
         };
         let text = d.text[start_byte..end_byte].to_string();
+        let chars = crate::doc::count_chars(&text);
         Win {
             doc_id: d.id.clone(),
             synced: d.generation,
@@ -94,9 +141,9 @@ impl Win {
             end_line,
             start_byte,
             end_byte,
-            start_char: d.text[..start_byte].chars().count(),
-            chars: text.chars().count(),
-            chars_after: d.text[end_byte..].chars().count(),
+            start_char,
+            chars,
+            chars_after: total_chars - start_char - chars,
             total_lines: total,
             text,
             row_h,
@@ -127,7 +174,7 @@ impl Win {
         self.total_lines = self.total_lines + new_nl - old_nl;
         self.end_line = self.start_line + new_nl;
         self.end_byte = self.start_byte + self.text.len();
-        self.chars = self.text.chars().count();
+        self.chars = crate::doc::count_chars(&self.text);
         d.edited();
         self.synced = d.generation;
     }
@@ -305,4 +352,27 @@ pub fn undo(d: &mut Doc, redo: bool) -> Option<(usize, usize)> {
         d.redo.push(e)
     }
     Some(cursor)
+}
+
+#[cfg(test)]
+mod win_tests {
+    use super::*;
+
+    fn key(w: &Win) -> (usize, usize, usize, usize, usize, usize, usize, usize, String) {
+        (w.start_line, w.end_line, w.start_byte, w.end_byte, w.start_char, w.chars, w.chars_after, w.total_lines, w.text.clone())
+    }
+
+    /// A window moved from another is the same as one placed from scratch.
+    #[test]
+    fn moved_is_placed() {
+        let mut d = Doc::empty(1);
+        d.text = (0..5000).map(|i| format!("dòng {i} {}\n", "é😀".repeat(i % 7))).collect();
+        for (from, to) in [(0, 3000), (3000, 100), (2500, 2600), (2600, 2500), (100, 4999), (4999, 0)] {
+            let a = Win::place(&d, from, false, 16.0);
+            let m = a.moved(&d, to, false, 16.0);
+            assert_eq!(key(&m), key(&Win::place(&d, to, false, 16.0)), "{from} -> {to}");
+        }
+        let a = Win::place(&d, 2000, false, 16.0);
+        assert_eq!(key(&a.moved(&d, 0, true, 16.0)), key(&Win::place(&d, 0, true, 16.0)));
+    }
 }
