@@ -2,6 +2,14 @@
 
 Windows 11 style Notepad for Linux (KDE Plasma first), built on `w11ui` + egui.
 
+- **Huge files, no waiting**: a 100 MB log with a million lines opens in about 0.3 s, and a key
+  typed in it takes 2–3 ms: only the lines on screen are laid out, and typing never waits for
+  the rest of the file. See [Large files](#large-files).
+- **Minimap** (View › Minimap), syntax colors for the common languages, **Compare** two tabs, a
+  tab with its saved file or with the clipboard (like a git diff), **highlight** the word under
+  the cursor and mark words in five colors.
+- Never asks "Save changes?": the session keeps everything, also unsaved text.
+
 | Tabs, unsaved dot, status bar | Find and replace (Ctrl+H) |
 |---|---|
 | ![Notepad with three tabs](docs/screenshots/tabs.png) | ![Find and replace](docs/screenshots/find.png) |
@@ -45,8 +53,28 @@ v2 `preedit_hint`), so fcitx5/ibus in surrounding-text mode can fix already type
 preedit is drawn the way the input method asks (no hint = plain text, no underline).
 
 ## Large files
-Files over 64 KB are edited through a window of 800 lines (the rest is spliced in), with
-Notepad's own undo history, so files of several MB stay smooth.
+Logs and dumps of hundreds of MB open in a fraction of a second and stay smooth to scroll and
+type in. Typing always comes first:
+
+- **Only what is on screen is laid out.** Files over 64 KB are edited through a window of about
+  800 lines around the view; room is left for the rest, so the scroll bar and the minimap still
+  cover the whole file, and the window moves as you scroll (only the text between the old and the
+  new place is walked, never the whole file).
+- **Typing never waits for the rest of the file.** In a file over 8 MB, what you type stays in the
+  window and goes into the document once typing pauses for a second, or at once before anything
+  else could read it (a shortcut, the mouse, a menu, another tab, saving, closing).
+- **Fast counting.** A UTF-8 file becomes the text without a copy; lines are counted with `memchr`
+  and characters 8 bytes at a time, so the status bar, Go to line and the minimap stay instant.
+- Notepad's own undo history (the editor's would be lost each time the window moves), and backups
+  of a large tab at most every 30 s.
+
+Measured here:
+
+| File | Open (first frame) | One key typed |
+|---|---|---|
+| 100 MB log, 1 million lines | ~0.3 s | 2–3 ms |
+| 50 MB Rust source (syntax colors) | | 5–10 ms |
+| 5 MB log | instant | 3–5 ms |
 
 ## License
 Copyright (C) 2026 hong.kim
