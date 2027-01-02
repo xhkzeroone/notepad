@@ -97,6 +97,11 @@ pub struct App {
     /// Syntax colors chosen for a tab (by id; not there = from the file name).
     syn_choice: HashMap<String, crate::syntax::Choice>,
     syn_cache: HashMap<String, crate::syntax::Cache>,
+    /// Line starts of a tab for the minimap: (tab, generation, when, starts).
+    mm_lines: Option<(String, u64, Instant, Vec<usize>)>,
+    mm_drag: crate::minimap::Drag,
+    /// Scroll offset asked for by the minimap (next frame).
+    mm_scroll: Option<f32>,
     select_all_pending: bool,
     save_all_running: bool,
     error: Option<String>,
@@ -196,6 +201,9 @@ impl App {
             about: false,
             syn_choice: HashMap::new(),
             syn_cache: HashMap::new(),
+            mm_lines: None,
+            mm_drag: Default::default(),
+            mm_scroll: None,
             select_all_pending: false,
             save_all_running: false,
             error: None,
@@ -1022,6 +1030,10 @@ impl App {
                 self.settings.save();
             }
             About => self.about = true,
+            ToggleMinimap => {
+                self.settings.minimap = !self.settings.minimap;
+                self.settings.save();
+            }
             SetSyntax(k) => {
                 use crate::syntax::Choice;
                 let c = match k {
@@ -1149,6 +1161,7 @@ impl App {
                 m
             },
             smart_highlight: self.settings.smart_highlight,
+            minimap: self.settings.minimap,
             syntax: match self.syn_choice.get(&d.id) {
                 None | Some(crate::syntax::Choice::Auto) => 0,
                 Some(crate::syntax::Choice::Plain) => 1,
@@ -1779,6 +1792,14 @@ impl App {
             .unwrap_or_default();
         let syn = self.syntax();
         let dark = ui.visuals().dark_mode;
+        let minimap = self.settings.minimap;
+        let ed_bg = self.editor_colors(ui.visuals()).0;
+        // room for the minimap (and the scroll bar right of it)
+        let reserve = if minimap {
+            crate::minimap::WIDTH + crate::minimap::RIGHT + 8.0
+        } else {
+            0.0
+        };
         let mut syn_cache = self
             .syn_cache
             .remove(&self.docs[self.active].id)
@@ -1858,8 +1879,13 @@ impl App {
                                 | Event::Paste(_)
                                 | Event::Cut
                                 | Event::Copy
-                                | Event::Ime(_)
                                 | Event::Key { pressed: true, .. }
+                        ) || matches!(
+                            // the input method also sends an empty preedit when the
+                            // window's text is replaced: that is not typing
+                            e,
+                            Event::Ime(egui::ImeEvent::Commit(t) | egui::ImeEvent::Preedit { text: t, .. })
+                                if !t.is_empty()
                         )
                     })
                 });
@@ -1937,6 +1963,14 @@ impl App {
             scroll = scroll.scroll_offset(vec2(d.scroll[0], d.scroll[1]));
             scroll_to = false;
         }
+        if let Some(y) = self.mm_scroll.take() {
+            scroll = scroll.vertical_scroll_offset(y.max(0.0));
+            scroll_to = false;
+        }
+        let mut geo = crate::minimap::Geometry {
+            rows: vec![],
+            row_h,
+        };
         let total_lines = match &self.win {
             Some(w) => w.total_lines,
             None => d.line_count(),
@@ -1959,6 +1993,7 @@ impl App {
             .auto_shrink(false)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                let content_top = ui.cursor().min.y;
                 let est_h = win
                     .as_ref()
                     .map_or(row_h, |w| if w.row_h > 0.0 { w.row_h } else { row_h });
@@ -1968,9 +2003,9 @@ impl App {
                 let base_line = win.as_ref().map_or(0, |w| w.start_line);
                 let size = ui.available_size();
                 let min = if win.is_some() {
-                    vec2(size.x - gutter, 0.0)
+                    vec2(size.x - gutter - reserve, 0.0)
                 } else {
-                    size - vec2(gutter, 0.0)
+                    size - vec2(gutter + reserve, 0.0)
                 };
                 let inner = ui.horizontal_top(|ui| {
                     ui.add_space(gutter);
@@ -1983,7 +2018,7 @@ impl App {
                         .frame(egui::Frame::NONE)
                         .margin(egui::Margin::ZERO)
                         .font(font.clone())
-                        .desired_width(f32::INFINITY)
+                        .desired_width(if reserve > 0.0 { min.x.max(40.0) } else { f32::INFINITY })
                         .min_size(min)
                         .lock_focus(true)
                         .layouter(&mut layouter)
@@ -2037,6 +2072,23 @@ impl App {
                 }
                 if show_numbers {
                     crate::editor::paint_line_numbers(ui, &out, base_line, gutter, &font, cur_line);
+                }
+                if minimap {
+                    // where each line sits, for the minimap
+                    let (mut line, mut starts) = (base_line, true);
+                    let top = out.galley_pos.y - content_top;
+                    for row in &out.galley.rows {
+                        if starts {
+                            geo.rows.push((top + row.pos.y, line));
+                        }
+                        starts = row.ends_with_newline;
+                        if starts {
+                            line += 1;
+                        }
+                    }
+                    if let Some(w) = win.as_ref() {
+                        geo.row_h = if w.row_h > 0.0 { w.row_h } else { row_h };
+                    }
                 }
                 focused = out.response.has_focus();
                 if focused {
@@ -2117,6 +2169,53 @@ impl App {
         self.editor_rect = rect;
         self.pending.extend(ctx_acts);
         drop(layouter);
+        if minimap {
+            let d = &self.docs[self.active];
+            // line starts of the whole text: again after an edit (a very large text at most
+            // once a second)
+            let stale = match &self.mm_lines {
+                Some((id, g, t, _)) => {
+                    *id != d.id
+                        || (*g != d.generation
+                            && (d.text.len() < 4 << 20 || t.elapsed() > Duration::from_secs(1)))
+                }
+                None => true,
+            };
+            if stale {
+                self.mm_lines = Some((
+                    d.id.clone(),
+                    d.generation,
+                    Instant::now(),
+                    crate::minimap::line_starts(&d.text),
+                ));
+            }
+            let starts = &self.mm_lines.as_ref().unwrap().3;
+            let fg = if syn.is_some() { syn_cache.last() } else { Default::default() };
+            let fg_base = self.win.as_ref().filter(|w| w.doc_id == d.id).map_or(0, |w| w.start_byte);
+            let src = crate::minimap::Src {
+                text: &d.text,
+                starts,
+                fg: &fg,
+                fg_base,
+                look: &look,
+                text_color: color,
+                bg: ed_bg,
+            };
+            let inner = sout.inner_rect;
+            let map_r = Rect::from_min_max(
+                egui::pos2(inner.max.x - crate::minimap::RIGHT - crate::minimap::WIDTH, inner.min.y),
+                egui::pos2(inner.max.x - crate::minimap::RIGHT, inner.max.y),
+            );
+            let first = geo.y_to_line(o.y);
+            let view = crate::minimap::View {
+                first,
+                count: geo.y_to_line(o.y + inner.height()) - first,
+            };
+            if let Some(line) = crate::minimap::show(ui, map_r, &src, &view, &mut self.mm_drag) {
+                self.mm_scroll = Some(geo.line_to_y(line));
+                ctx.request_repaint();
+            }
+        }
         if syn.is_some() {
             self.syn_cache.insert(self.docs[self.active].id.clone(), syn_cache);
         }

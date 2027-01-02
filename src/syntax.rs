@@ -137,6 +137,11 @@ fn hash<T: Hash + ?Sized>(t: &T) -> u64 {
 }
 
 impl Cache {
+    /// The colors given last (of the text laid out last).
+    pub fn last(&self) -> std::sync::Arc<Vec<Span>> {
+        self.spans.clone()
+    }
+
     /// Colored runs of `text` (the editor's text, or the window of a large file in the editor:
     /// when the window moves, lines kept are found again by their text). `plain`: the editor's
     /// text color, for the theme's own.

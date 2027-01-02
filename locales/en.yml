@@ -11,6 +11,7 @@ menu:
   help: _Help
   language: Language
 act:
+  minimap: Minimap
   about: About Notepad
   compare_tab: Compare with tab
   compare_saved: Compare with saved file

@@ -11,6 +11,7 @@ menu:
   help: Trợ _giúp
   language: Ngôn ngữ
 act:
+  minimap: Bản đồ nhỏ (minimap)
   about: Giới thiệu Notepad
   compare_tab: So với tab
   compare_saved: So với bản đã lưu

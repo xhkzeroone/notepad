@@ -56,6 +56,7 @@ pub enum Action {
     About,
     /// Syntax colors of the tab: 0 from the file, 1 none, 2 + i language `i` of the list.
     SetSyntax(usize),
+    ToggleMinimap,
 }
 
 pub struct MenuState {
@@ -78,6 +79,7 @@ pub struct MenuState {
     pub smart_highlight: bool,
     /// What the tab is colored as (see `Action::SetSyntax`).
     pub syntax: usize,
+    pub minimap: bool,
 }
 
 /// View › Syntax colors (also the status bar's menu).
@@ -308,6 +310,7 @@ pub fn build(st: &MenuState) -> Vec<(String, Vec<Entry>)> {
         item(tr!("act.status_bar"), ToggleStatusBar, &[], "").checked(st.status_bar),
         item(tr!("act.word_wrap"), ToggleWordWrap, &[], "").checked(st.word_wrap),
         item(tr!("act.line_numbers"), ToggleLineNumbers, &[], "").checked(st.line_numbers),
+        item(tr!("act.minimap"), ToggleMinimap, &[], "").checked(st.minimap),
         Entry::Sep,
         Entry::Sub {
             label: tr!("syn.menu"),
@@ -356,6 +359,7 @@ pub fn build(st: &MenuState) -> Vec<(String, Vec<Entry>)> {
     tools.push(Entry::Sep);
     tools.extend(marks(st));
     tools.push(item(tr!("hl.smart"), ToggleSmartHighlight, &[], "").checked(st.smart_highlight));
+
     let help = vec![item(tr!("act.about"), About, &[], "help-about")];
     vec![
         (tr!("menu.file"), file),

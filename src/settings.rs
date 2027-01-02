@@ -28,6 +28,8 @@ pub struct Settings {
     pub compare_fold: bool,
     /// Smart highlight: the other places of the selected word are tinted.
     pub smart_highlight: bool,
+    /// The minimap beside the scroll bar.
+    pub minimap: bool,
 }
 
 impl Default for Settings {
@@ -46,6 +48,7 @@ impl Default for Settings {
             compare: Default::default(),
             compare_fold: false,
             smart_highlight: true,
+            minimap: true,
         }
     }
 }

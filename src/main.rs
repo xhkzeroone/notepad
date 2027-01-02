@@ -13,6 +13,7 @@ mod editor;
 mod find;
 mod highlight;
 mod menu;
+mod minimap;
 mod session;
 mod settings;
 mod syntax;
