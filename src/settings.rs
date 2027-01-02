@@ -48,7 +48,7 @@ impl Default for Settings {
             compare: Default::default(),
             compare_fold: false,
             smart_highlight: true,
-            minimap: true,
+            minimap: false,
         }
     }
 }
