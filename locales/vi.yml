@@ -7,9 +7,11 @@ menu:
   file: _Tệp
   edit: _Sửa
   view: _Xem
-  compare: _So sánh
+  tools: Công _cụ
+  help: Trợ _giúp
   language: Ngôn ngữ
 act:
+  about: Giới thiệu Notepad
   compare_tab: So với tab
   compare_saved: So với bản đã lưu
   compare_clipboard: So với clipboard
@@ -119,3 +121,18 @@ cmp:
   folded: "%{n} dòng giống nhau"
   unfold: Hiện các dòng này
   goto_tip: Nhấp đúp để tới dòng này
+hl:
+  mark: Đánh dấu mọi chỗ
+  clear: Xoá đánh dấu
+  clear_all: Mọi đánh dấu
+  smart: Tô từ đang chọn
+  cyan: Xanh lơ
+  orange: Cam
+  yellow: Vàng
+  purple: Tím
+  green: Xanh lá
+about:
+  title: Giới thiệu
+  version: "Phiên bản %{v}"
+  desc: Notepad kiểu Windows 11, có tab, so sánh và tô chữ.
+  license: GPL-3.0-or-later

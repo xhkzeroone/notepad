@@ -48,6 +48,12 @@ pub enum Action {
     NextDiff,
     PrevDiff,
     CloseCompare,
+    /// Mark every place of the selection (or the word at the cursor) in color `k`.
+    Mark(usize),
+    ClearMark(usize),
+    ClearMarks,
+    ToggleSmartHighlight,
+    About,
 }
 
 pub struct MenuState {
@@ -63,6 +69,51 @@ pub struct MenuState {
     pub other_tabs: Vec<(usize, String)>,
     pub has_file: bool,
     pub comparing: bool,
+    /// There is a selection or a word at the cursor to mark.
+    pub can_mark: bool,
+    /// Colors in use in this tab.
+    pub marked: [bool; 5],
+    pub smart_highlight: bool,
+}
+
+/// "Mark all" and "Clear marks" submenus (Edit menu, and the editor's right-click menu).
+fn marks(st: &MenuState) -> Vec<Entry> {
+    use Action::*;
+    let mark: Vec<Entry> = (0..5)
+        .map(|k| item(tr!(crate::highlight::MARK_KEYS[k]), Mark(k), &[], "").enabled(st.can_mark))
+        .collect();
+    let mut clear: Vec<Entry> = (0..5)
+        .map(|k| item(tr!(crate::highlight::MARK_KEYS[k]), ClearMark(k), &[], "").enabled(st.marked[k]))
+        .collect();
+    clear.push(Entry::Sep);
+    clear.push(item(tr!("hl.clear_all"), ClearMarks, &[], "edit-clear-all").enabled(st.marked.contains(&true)));
+    vec![
+        Entry::Sub {
+            label: tr!("hl.mark"),
+            children: mark,
+        },
+        Entry::Sub {
+            label: tr!("hl.clear"),
+            children: clear,
+        },
+    ]
+}
+
+/// The editor's right-click menu.
+pub fn context(st: &MenuState) -> Vec<Entry> {
+    use Action::*;
+    let sel = st.has_selection;
+    let mut v = vec![
+        item(tr!("act.cut"), Cut, &["Control", "x"], "edit-cut").enabled(sel),
+        item(tr!("act.copy"), Copy, &["Control", "c"], "edit-copy").enabled(sel),
+        item(tr!("act.paste"), Paste, &["Control", "v"], "edit-paste"),
+        item(tr!("act.delete"), Delete, &["Delete"], "edit-delete").enabled(sel),
+        Entry::Sep,
+        item(tr!("act.select_all"), SelectAll, &["Control", "a"], "edit-select-all"),
+        Entry::Sep,
+    ];
+    v.extend(marks(st));
+    v
 }
 
 /// One entry of the File / Edit / View menus.
@@ -193,6 +244,7 @@ pub fn build(st: &MenuState) -> Vec<(String, Vec<Entry>)> {
         ),
         item(tr!("act.goto"), GoTo, &["Control", "g"], "go-jump"),
         Entry::Sep,
+
         item(
             tr!("act.select_all"),
             SelectAll,
@@ -255,7 +307,8 @@ pub fn build(st: &MenuState) -> Vec<(String, Vec<Entry>)> {
         .iter()
         .map(|(i, t)| item(t.clone(), CompareTab(*i), &[], ""))
         .collect();
-    let mut compare = vec![];
+    let mut tools = vec![];
+    let compare = &mut tools;
     if tabs.is_empty() {
         compare.push(item(tr!("act.compare_tab"), CompareTab(usize::MAX), &[], "").enabled(false));
     } else {
@@ -275,11 +328,16 @@ pub fn build(st: &MenuState) -> Vec<(String, Vec<Entry>)> {
         item(tr!("act.close_compare"), CloseCompare, &["Escape"], "window-close")
             .enabled(st.comparing),
     ]);
+    tools.push(Entry::Sep);
+    tools.extend(marks(st));
+    tools.push(item(tr!("hl.smart"), ToggleSmartHighlight, &[], "").checked(st.smart_highlight));
+    let help = vec![item(tr!("act.about"), About, &[], "help-about")];
     vec![
         (tr!("menu.file"), file),
         (tr!("menu.edit"), edit),
         (tr!("menu.view"), view),
-        (tr!("menu.compare"), compare),
+        (tr!("menu.tools"), tools),
+        (tr!("menu.help"), help),
     ]
 }
 

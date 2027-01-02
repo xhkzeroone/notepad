@@ -11,6 +11,7 @@ mod dialogs;
 mod doc;
 mod editor;
 mod find;
+mod highlight;
 mod menu;
 mod session;
 mod settings;

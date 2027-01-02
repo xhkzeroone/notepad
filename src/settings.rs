@@ -26,6 +26,8 @@ pub struct Settings {
     /// What the next comparison ignores, and whether it shows only the differences.
     pub compare: crate::textdiff::Options,
     pub compare_fold: bool,
+    /// Smart highlight: the other places of the selected word are tinted.
+    pub smart_highlight: bool,
 }
 
 impl Default for Settings {
@@ -43,6 +45,7 @@ impl Default for Settings {
             fg: None,
             compare: Default::default(),
             compare_fold: false,
+            smart_highlight: true,
         }
     }
 }

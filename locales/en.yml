@@ -7,9 +7,11 @@ menu:
   file: _File
   edit: _Edit
   view: _View
-  compare: _Compare
+  tools: _Tools
+  help: _Help
   language: Language
 act:
+  about: About Notepad
   compare_tab: Compare with tab
   compare_saved: Compare with saved file
   compare_clipboard: Compare with clipboard
@@ -119,3 +121,18 @@ cmp:
   folded: "%{n} lines the same"
   unfold: Show these lines
   goto_tip: Double-click to go to this line
+hl:
+  mark: Mark all places
+  clear: Clear mark
+  clear_all: All marks
+  smart: Highlight the selected word
+  cyan: Cyan
+  orange: Orange
+  yellow: Yellow
+  purple: Purple
+  green: Green
+about:
+  title: About
+  version: "Version %{v}"
+  desc: Windows 11 style Notepad with tabs, compare and highlighting.
+  license: GPL-3.0-or-later

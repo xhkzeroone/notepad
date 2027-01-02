@@ -89,6 +89,11 @@ pub struct App {
     /// "Compare with clipboard" for tab id: waiting for the paste asked for, since.
     clip_wait: Option<(String, Instant)>,
     clip_text: Option<String>,
+    /// Marks of a tab (by id): (token, color), in the order made.
+    marks: HashMap<String, Vec<(String, usize)>>,
+    /// Places highlighted, for the map by the scroll bar: cached for (tab, generation, what).
+    hl_map: Option<(HlKey, Vec<(f32, Option<usize>)>)>,
+    about: bool,
     select_all_pending: bool,
     save_all_running: bool,
     error: Option<String>,
@@ -103,6 +108,8 @@ pub struct App {
     /// receives the files of a later `notepad FILE…`
     instance: Option<Instance>,
 }
+
+type HlKey = (String, u64, Vec<(String, usize)>, Option<String>);
 
 const TAB_MIME: &str = "application/x-w11notepad-tab";
 
@@ -180,6 +187,9 @@ impl App {
             compares: HashMap::new(),
             clip_wait: None,
             clip_text: None,
+            marks: HashMap::new(),
+            hl_map: None,
+            about: false,
             select_all_pending: false,
             save_all_running: false,
             error: None,
@@ -306,6 +316,7 @@ impl App {
         }
         let d = self.docs.remove(i);
         self.compares.remove(&d.id);
+        self.marks.remove(&d.id);
         if !d.is_pristine() {
             self.closed.push(d);
             let n = self.closed.len();
@@ -340,6 +351,7 @@ impl App {
         }
         let mut d = self.docs.remove(i);
         self.compares.remove(&d.id);
+        self.marks.remove(&d.id);
         let backup = d.backup.clone();
         let started = session::Session::hand_off(&mut d).and_then(|dir| {
             let exe = std::env::current_exe()?;
@@ -983,6 +995,26 @@ impl App {
                     v.step(a == NextDiff);
                 }
             }
+            Mark(k) => {
+                if let Some(t) = self.shown_text().and_then(|(t, c)| crate::highlight::token(t, c)) {
+                    let m = self.marks.entry(self.docs[self.active].id.clone()).or_default();
+                    m.retain(|(x, _)| x.to_lowercase() != t.to_lowercase());
+                    m.push((t, k));
+                }
+            }
+            ClearMark(k) => {
+                if let Some(m) = self.marks.get_mut(&self.docs[self.active].id) {
+                    m.retain(|(_, c)| *c != k);
+                }
+            }
+            ClearMarks => {
+                self.marks.remove(&self.docs[self.active].id);
+            }
+            ToggleSmartHighlight => {
+                self.settings.smart_highlight = !self.settings.smart_highlight;
+                self.settings.save();
+            }
+            About => self.about = true,
             CloseCompare => {
                 let id = self.docs[self.active].id.clone();
                 if self.compares.remove(&id).is_some() {
@@ -1082,6 +1114,29 @@ impl App {
                 .collect(),
             has_file: d.path.is_some(),
             comparing: self.compares.contains_key(&d.id),
+            can_mark: self
+                .shown_text()
+                .is_some_and(|(t, c)| crate::highlight::token(t, c).is_some()),
+            marked: {
+                let mut m = [false; 5];
+                for (_, k) in self.marks.get(&d.id).into_iter().flatten() {
+                    m[*k % 5] = true;
+                }
+                m
+            },
+            smart_highlight: self.settings.smart_highlight,
+        }
+    }
+
+    /// The text in the editor and the cursor in it (chars): the whole tab, or for a large file
+    /// the window of it in the editor (`None` when the cursor is outside it).
+    fn shown_text(&self) -> Option<(&str, (usize, usize))> {
+        let d = &self.docs[self.active];
+        match &self.win {
+            Some(w) if w.doc_id == d.id => (w.contains_char(d.cursor.0) && w.contains_char(d.cursor.1))
+                .then(|| (w.text.as_str(), (d.cursor.0 - w.start_char, d.cursor.1 - w.start_char))),
+            _ if d.text.len() > crate::editor::LARGE => None,
+            _ => Some((d.text.as_str(), d.cursor)),
         }
     }
 
@@ -1291,7 +1346,7 @@ impl eframe::App for App {
             self.shutdown();
         }
 
-        let modal = self.goto.is_some() || self.font_dlg.is_some() || self.error.is_some();
+        let modal = self.goto.is_some() || self.font_dlg.is_some() || self.error.is_some() || self.about;
         if !modal {
             self.shortcuts(&ctx);
         }
@@ -1659,6 +1714,24 @@ impl App {
     fn editor(&mut self, ui: &mut Ui) {
         self.conflict_banner(ui);
         let ctx = ui.ctx().clone();
+        let ctx_menu = menu::context(&self.menu_state());
+        let mut ctx_acts: Vec<Action> = vec![];
+        let smart = if self.settings.smart_highlight {
+            self.shown_text().and_then(|(t, c)| crate::highlight::selected(t, c))
+        } else {
+            None
+        };
+        let marks = self
+            .marks
+            .get(&self.docs[self.active].id)
+            .cloned()
+            .unwrap_or_default();
+        let look = crate::highlight::Look {
+            marks: &marks,
+            smart: smart.as_deref(),
+            dark: ui.visuals().dark_mode,
+            smart_bg: crate::highlight::smart_color(ui.visuals()),
+        };
         let font = self.editor_font();
         let wrap = self.docs[self.active].word_wrap;
         let show_numbers = self.docs[self.active].line_numbers;
@@ -1785,12 +1858,13 @@ impl App {
             self.focus_editor = false;
         }
         let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
-            let job = LayoutJob::simple(
-                buf.as_str().to_owned(),
-                font.clone(),
-                color,
-                if wrap { wrap_width } else { f32::INFINITY },
-            );
+            let width = if wrap { wrap_width } else { f32::INFINITY };
+            let job = if look.is_empty() {
+                LayoutJob::simple(buf.as_str().to_owned(), font.clone(), color, width)
+            } else {
+                let t = buf.as_str();
+                crate::highlight::job(t, &look.spans(t), &font, color, width)
+            };
             ui.fonts_mut(|f| f.layout_job(job))
         };
         let mut scroll = if wrap {
@@ -1858,6 +1932,10 @@ impl App {
                     out
                 });
                 let out = inner.inner;
+                out.response.context_menu(|ui| {
+                    ctxmenu::begin(ui);
+                    entries_ui(ui, &ctx_menu, &mut ctx_acts);
+                });
                 if out.response.changed() {
                     match win.as_mut() {
                         Some(w) => w.commit(d, ui.input(|i| i.time)),
@@ -1978,6 +2056,40 @@ impl App {
         d.scroll = [o.x, o.y];
         self.editor_focused = focused;
         self.editor_rect = rect;
+        self.pending.extend(ctx_acts);
+        // the selection changed while the text was laid out: tint its word from the next frame
+        if self.settings.smart_highlight {
+            let now = self.shown_text().and_then(|(t, c)| crate::highlight::selected(t, c));
+            if now != smart {
+                ctx.request_repaint();
+            }
+        }
+        let d = &self.docs[self.active];
+
+        // map by the scroll bar: a tick at the line of each highlighted place
+        if look.is_empty() || d.text.len() > 8 << 20 {
+            self.hl_map = None;
+            return;
+        }
+        let key: HlKey = (d.id.clone(), d.generation, marks.clone(), smart.clone());
+        if self.hl_map.as_ref().is_none_or(|(k, _)| *k != key) {
+            self.hl_map = Some((key, crate::highlight::map(&d.text, &look)));
+        }
+        let (_, ticks) = self.hl_map.as_ref().unwrap();
+        let r = sout.inner_rect;
+        let p = ui.painter().with_clip_rect(r);
+        for (f, c) in ticks {
+            let y = r.min.y + f * r.height();
+            let col = match c {
+                Some(k) => crate::highlight::mark_solid(*k),
+                None => ui.visuals().selection.bg_fill,
+            };
+            p.rect_filled(
+                Rect::from_min_size(egui::pos2(r.max.x - 5.0, y), vec2(4.0, 2.0)),
+                0.0,
+                col,
+            );
+        }
     }
 
     /// Find and replace: w11ui's FindBox (the floating box at the top right of the text), with
@@ -2040,6 +2152,43 @@ impl App {
     }
 
     fn modals(&mut self, ctx: &egui::Context) {
+        if self.about {
+            use w11ui::tokens as tk;
+            let open = w11ui::chrome::dialog_window(
+                ctx,
+                "about",
+                &tr!("about.title"),
+                [420.0, 300.0],
+                |ui| {
+                    // About: logo 72, name (display), version text_secondary, description, link; centred
+                    let c = tk::colors(ui.visuals());
+                    ui.vertical_centered(|ui| {
+                        ui.add(
+                            egui::Image::new(egui::include_image!("../assets/w11notepad.svg"))
+                                .fit_to_exact_size(vec2(tk::ICON_HERO, tk::ICON_HERO)),
+                        );
+                        ui.add_space(tk::SPACE_8);
+                        ui.label(RichText::new(tr!("app.name")).size(tk::TEXT_DISPLAY).strong());
+                        ui.label(
+                            RichText::new(tr!("about.version", v = env!("CARGO_PKG_VERSION")))
+                                .color(c.text_secondary),
+                        );
+                        ui.add_space(tk::SPACE_8);
+                        ui.label(tr!("about.desc"));
+                        ui.add_space(tk::SPACE_4);
+                        ui.hyperlink_to("github.com/xhkzeroone/notepad", env!("CARGO_PKG_REPOSITORY"));
+                        ui.label(
+                            RichText::new(tr!("about.license"))
+                                .size(tk::TEXT_SMALL)
+                                .color(c.text_secondary),
+                        );
+                    });
+                },
+            );
+            if !open {
+                self.about = false;
+            }
+        }
         // Go to line
         if let Some(g) = &mut self.goto {
             let mut go = false;
