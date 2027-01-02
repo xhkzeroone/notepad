@@ -2082,7 +2082,7 @@ impl App {
             let y = r.min.y + f * r.height();
             let col = match c {
                 Some(k) => crate::highlight::mark_solid(*k),
-                None => ui.visuals().selection.bg_fill,
+                None => w11ui::tokens::colors(ui.visuals()).accent,
             };
             p.rect_filled(
                 Rect::from_min_size(egui::pos2(r.max.x - 5.0, y), vec2(4.0, 2.0)),

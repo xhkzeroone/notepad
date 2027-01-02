@@ -43,10 +43,12 @@ pub fn mark_solid(k: usize) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// Background of the smart highlight.
+/// Background of the smart highlight: the accent, stronger than the selection's tint
+/// (accent × 0.30 / 0.20) so the places stand out.
 pub fn smart_color(v: &egui::Visuals) -> Color32 {
-    let s = v.selection.bg_fill;
-    Color32::from_rgba_unmultiplied(s.r(), s.g(), s.b(), if v.dark_mode { 130 } else { 90 })
+    w11ui::tokens::colors(v)
+        .accent
+        .gamma_multiply(if v.dark_mode { 0.45 } else { 0.32 })
 }
 
 pub fn is_word(c: char) -> bool {
