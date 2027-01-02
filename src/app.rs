@@ -99,7 +99,7 @@ pub struct App {
     syn_cache: HashMap<String, crate::syntax::Cache>,
     /// Line starts of a tab for the minimap: (tab, generation, when, starts).
     mm_lines: Option<(String, u64, Instant, Vec<usize>)>,
-    mm_drag: crate::minimap::Drag,
+    mm_drag: w11ui::minimap::Drag,
     /// Scroll offset asked for by the minimap (next frame).
     mm_scroll: Option<f32>,
     select_all_pending: bool,
@@ -1805,7 +1805,7 @@ impl App {
         let ed_bg = self.editor_colors(ui.visuals()).0;
         // room for the minimap (and the scroll bar right of it)
         let reserve = if minimap {
-            crate::minimap::WIDTH + crate::minimap::RIGHT + 8.0
+            w11ui::minimap::RESERVE
         } else {
             0.0
         };
@@ -2182,7 +2182,7 @@ impl App {
             let d = &self.docs[self.active];
             let inner = sout.inner_rect;
             let first = geo.y_to_line(o.y);
-            let view = crate::minimap::View {
+            let view = w11ui::minimap::View {
                 first,
                 count: geo.y_to_line(o.y + inner.height()) - first,
             };
@@ -2191,8 +2191,8 @@ impl App {
             let win = self.win.as_ref().filter(|w| w.doc_id == d.id && w.synced == d.generation);
             let (starts, first_line, total_lines) = match win {
                 Some(w) => {
-                    let want = crate::minimap::lines_needed(inner.height(), &view, w.total_lines);
-                    let s = crate::minimap::line_starts_near(&d.text, w.start_line, w.start_byte, want.clone());
+                    let want = w11ui::minimap::lines_needed(inner.height(), &view, w.total_lines);
+                    let s = w11ui::minimap::line_starts_near(&d.text, w.start_line, w.start_byte, want.clone());
                     (s, want.start, w.total_lines)
                 }
                 None => {
@@ -2201,7 +2201,7 @@ impl App {
                             d.id.clone(),
                             d.generation,
                             Instant::now(),
-                            crate::minimap::line_starts(&d.text),
+                            w11ui::minimap::line_starts(&d.text),
                         ));
                     }
                     let s = self.mm_lines.as_ref().unwrap().3.clone();
@@ -2211,22 +2211,40 @@ impl App {
             };
             let fg = if syn.is_some() { syn_cache.last() } else { Default::default() };
             let fg_base = self.win.as_ref().filter(|w| w.doc_id == d.id).map_or(0, |w| w.start_byte);
-            let src = crate::minimap::Src {
+            // syntax colors of a line: the runs of the text laid out that fall in it
+            let colors = |i: usize, t: &str, out: &mut Vec<(std::ops::Range<usize>, Color32)>| {
+                let Some(&ls) = i.checked_sub(first_line).and_then(|k| starts.get(k)) else {
+                    return;
+                };
+                let le = ls + t.len();
+                let mut k = fg.partition_point(|sp| sp.0.end + fg_base <= ls);
+                while let Some(sp) = fg.get(k) {
+                    let (a, b) = (sp.0.start + fg_base, sp.0.end + fg_base);
+                    if a >= le {
+                        break;
+                    }
+                    out.push((a.max(ls) - ls..b.min(le) - ls, sp.1));
+                    k += 1;
+                }
+            };
+            // marks and the smart highlight: blocks of their color
+            let blocks = |_: usize, t: &str, out: &mut Vec<(std::ops::Range<usize>, Color32)>| {
+                if !look.is_empty() {
+                    out.extend(look.spans(t).into_iter().map(|(r, c)| (r, c.gamma_multiply(2.0))));
+                }
+            };
+            let src = w11ui::minimap::TextLines {
                 text: &d.text,
                 starts: &starts,
-                first_line,
-                total_lines,
-                fg: &fg,
-                fg_base,
-                look: &look,
-                text_color: color,
-                bg: ed_bg,
+                first: first_line,
+                total: total_lines,
+                colors: Some(&colors),
+                blocks: Some(&blocks),
             };
-            let map_r = Rect::from_min_max(
-                egui::pos2(inner.max.x - crate::minimap::RIGHT - crate::minimap::WIDTH, inner.min.y),
-                egui::pos2(inner.max.x - crate::minimap::RIGHT, inner.max.y),
-            );
-            if let Some(line) = crate::minimap::show(ui, map_r, &src, &view, &mut self.mm_drag) {
+            let map_r = w11ui::minimap::rect_in(inner);
+            if let Some(line) =
+                w11ui::minimap::show(ui, map_r, &src, &view, &mut self.mm_drag, color, ed_bg)
+            {
                 self.mm_scroll = Some(geo.line_to_y(line));
                 ctx.request_repaint();
             }
